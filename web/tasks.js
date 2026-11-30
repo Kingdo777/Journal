@@ -84,8 +84,8 @@ function descendants(tasks, id) {
   }
   return result;
 }
-function taskOrder(tasks) {
-  const rows=[], seen=new Set(), ordered=tasks.slice().sort((a,b)=>a.title.localeCompare(b.title,'zh-CN'));
+function taskOrder(tasks, compare=(a,b)=>b.created_at.localeCompare(a.created_at)) {
+  const rows=[], seen=new Set(), ordered=tasks.slice().sort(compare);
   const ids=new Set(tasks.map(task=>task.id)), children=new Map();
   for(const task of ordered) {
     if(!children.has(task.parent_id)) children.set(task.parent_id, []);
@@ -103,7 +103,7 @@ function taskOrder(tasks) {
   return rows;
 }
 function taskChoices(tasks,selected,include=()=>true) {
-  return taskOrder(tasks).filter(({task})=>include(task))
+  return taskOrder(tasks,(a,b)=>a.title.localeCompare(b.title,'zh-CN')).filter(({task})=>include(task))
     .map(({task,path})=>option(task.id,path,selected)).join('');
 }
 
