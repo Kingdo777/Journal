@@ -1,5 +1,6 @@
 """工作手记的本机 HTTP 服务。仅使用 Python 标准库。"""
 import argparse
+import errno
 import hashlib
 from contextlib import closing
 from functools import partial
@@ -9,10 +10,10 @@ import logging
 import mimetypes
 import os
 from pathlib import Path
+import socket
 import sqlite3
 from threading import Event, Lock, Thread, Timer
 from urllib.parse import parse_qs, quote, unquote, urlsplit
-from urllib.request import ProxyHandler, build_opener
 import uuid
 import webbrowser
 
@@ -25,6 +26,7 @@ import reports
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 DATA = ROOT / "data"
+PORT = 3002
 MAX_ATTACHMENT = 32 * 1024 * 1024
 INIT_LOCK = Lock()
 INITIALIZED = set()
@@ -93,6 +95,16 @@ def dispatch(db, action, data):
     raise ValueError("未知操作")
 
 
+class JournalHTTPServer(ThreadingHTTPServer):
+    allow_reuse_port = False
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class Request(BaseHTTPRequestHandler):
     server_version = "WorkJournal/1.0"
 
@@ -115,7 +127,13 @@ class Request(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def valid_host(self):
-        return self.headers.get("Host") in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1:
+            return False
+        # The accepted socket identifies the local interface used by this client.
+        names = {"localhost", "127.0.0.1", "0.0.0.0", self.connection.getsockname()[0],
+                 socket.gethostname(), self.server.server_name}
+        return hosts[0].lower() in {f"{name.lower()}:{self.server.server_port}" for name in names}
 
     def get_body(self, maximum):
         length = int(self.headers.get("Content-Length", "-1"))
@@ -125,7 +143,7 @@ class Request(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.valid_host():
-            return self.respond(403, {"error": "请从本机地址访问"})
+            return self.respond(403, {"error": "请使用工作手记服务器的地址和端口访问"})
         parts = urlsplit(self.path)
         path = unquote(parts.path)
         if path == "/api/health":
@@ -150,8 +168,9 @@ class Request(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if not self.valid_host() or self.headers.get("Origin", "http://" + self.headers.get("Host", "")) != "http://" + self.headers.get("Host", ""):
-                return self.respond(403, {"error": "仅支持本机同源请求"})
+            origins = self.headers.get_all("Origin", [])
+            if not self.valid_host() or (origins and origins != ["http://" + self.headers["Host"]]):
+                return self.respond(403, {"error": "请从工作手记服务器同源访问"})
             parts = urlsplit(self.path)
             if not parts.path.startswith("/api/"):
                 return self.respond(404, {"error": "接口不存在"})
@@ -198,7 +217,7 @@ def run_scheduler(stop):
 
 def main():
     parser = argparse.ArgumentParser(description="工作手记本机服务")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, choices=(PORT,), default=PORT, help="服务端口固定为 3002")
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--collect", action="store_true", help="按设置中的 Codex 项目起草日报")
     parser.add_argument("--collect-if-due", action="store_true", help="按保存的计划时间判断是否需要起草")
@@ -213,19 +232,15 @@ def main():
             print(json.dumps(outcome, ensure_ascii=False))
             db.commit()
         return
-    url = f"http://127.0.0.1:{args.port}"
+    url = f"http://127.0.0.1:{PORT}"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Request)
-    except OSError:
-        try:
-            with build_opener(ProxyHandler({})).open(url + "/api/health", timeout=2) as result:
-                running = json.load(result).get("app") == "work-journal"
-        except Exception:
-            running = False
-        if args.open and running:
-            webbrowser.open(url)
-            return
-        raise
+        server = JournalHTTPServer(("0.0.0.0", PORT), Request)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048:
+            raise SystemExit(f"端口 {PORT} 已被占用，工作手记未启动。") from None
+        if getattr(exc, "winerror", None) == 10013:
+            raise SystemExit(f"端口 {PORT} 已被占用或系统拒绝绑定，工作手记未启动。") from None
+        raise SystemExit(f"无法监听 0.0.0.0:{PORT}：{exc}") from None
     try:
         with closing(connection()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -235,7 +250,7 @@ def main():
         raise SystemExit(f"数据库无法读写：{DATA}（{error}）") from error
     stop = Event()
     Thread(target=run_scheduler, args=(stop,), daemon=True).start()
-    print(f"工作手记  {url}\n数据目录  {DATA}", flush=True)
+    print(f"监听地址  0.0.0.0:{PORT}\n本机访问  {url}\n数据目录  {DATA}", flush=True)
     if args.open:
         Timer(0.4, partial(webbrowser.open, url)).start()
     try:

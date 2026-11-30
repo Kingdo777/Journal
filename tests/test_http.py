@@ -1,7 +1,8 @@
 """Use real HTTP parsing/serialization and an isolated SQLite database."""
+import errno
 import io
 import json
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from datetime import date
 from pathlib import Path
 import socket
@@ -19,9 +20,13 @@ import server
 
 
 class MemoryTransport:
-    def __init__(self, request):
+    def __init__(self, request, interface):
         self.incoming = io.BytesIO(request)
         self.outgoing = bytearray()
+        self.interface = interface
+
+    def getsockname(self):
+        return self.interface, 3002
 
     def makefile(self, *args):
         return self.incoming
@@ -30,14 +35,17 @@ class MemoryTransport:
         self.outgoing.extend(data)
 
 
-def http(method, url, body=None, content_type="application/json", legacy_workspace=None):
+def http(method, url, body=None, content_type="application/json", legacy_workspace=None, *,
+         host="127.0.0.1:3002", origin=None, interface="127.0.0.1"):
     if isinstance(body, dict):
         body = json.dumps(body, ensure_ascii=False).encode()
     body = body or b""
     workspace_header = f"X-Workspace: {legacy_workspace}\r\n" if legacy_workspace else ""
-    headers = f"{method} {url} HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n{workspace_header}Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
-    wire = MemoryTransport(headers.encode("ascii") + body)
-    server.Request(wire, ("127.0.0.1", 12345), SimpleNamespace(server_port=8765))
+    origin_header = f"Origin: {origin}\r\n" if origin is not None else ""
+    headers = (f"{method} {url} HTTP/1.1\r\nHost: {host}\r\n{origin_header}{workspace_header}"
+               f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n")
+    wire = MemoryTransport(headers.encode("ascii") + body, interface)
+    server.Request(wire, ("127.0.0.1", 12345), SimpleNamespace(server_port=3002, server_name="journal.test"))
     head, value = bytes(wire.outgoing).split(b"\r\n\r\n", 1)
     if b"Content-Type: application/json" in head:
         value = json.loads(value)
@@ -58,6 +66,44 @@ class HttpIntegrationTests(unittest.TestCase):
 
     def add_model(self, name="local"):
         return self.call("model.save", {"name":name, "model":name, "base_url":"http://localhost/v1"})["profile"]["id"]
+
+    def test_lan_page_and_same_origin_api(self):
+        interface = "192.168.1.27"
+        host = f"{interface}:3002"
+        self.assertEqual(http("GET", "/", host=host, interface=interface)[0], 200)
+
+        def post(host, origin):
+            return http("POST", "/api/state", {}, host=host, origin=origin, interface=interface)[0]
+
+        self.assertEqual(post(host, f"http://{host}"), 200)
+        self.assertEqual(post("journal.test:3002", "http://journal.test:3002"), 200)
+        self.assertEqual(post(host, "http://other.invalid:3002"), 403)
+        self.assertEqual(post(host, f"http://{interface}:3003"), 403)
+        self.assertEqual(post("other.invalid:3002", "http://other.invalid:3002"), 403)
+        self.assertEqual(post(f"{interface}:3003", f"http://{interface}:3003"), 403)
+
+    def test_occupied_fixed_port_exits_without_reusing_listener(self):
+        bind = self.enterContext(patch.object(socket.socket, "bind", side_effect=OSError(errno.EADDRINUSE, "address in use")))
+        connect = self.enterContext(patch.object(socket, "create_connection", side_effect=AssertionError("unexpected connection")))
+        browse = self.enterContext(patch.object(server.webbrowser, "open"))
+        for extra_args in ([], ["--port", "3002"]):
+            with self.subTest(args=extra_args):
+                args = ["server.py", "--data-dir", self.temp.name, "--open", *extra_args]
+                with patch.object(sys, "argv", args), self.assertRaises(SystemExit) as failure:
+                    server.main()
+                self.assertNotIn(failure.exception.code, (None, 0))
+                bind.assert_called_once_with(("0.0.0.0", 3002))
+                bind.reset_mock()
+                connect.assert_not_called()
+                browse.assert_not_called()
+
+    def test_port_override_is_rejected_before_listening(self):
+        self.enterContext(patch.object(sys, "argv", ["server.py", "--port", "3003", "--data-dir", self.temp.name]))
+        bind = self.enterContext(patch.object(socket.socket, "bind", side_effect=AssertionError("unexpected bind")))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            server.main()
+        self.assertNotIn(failure.exception.code, (None, 0))
+        bind.assert_not_called()
 
     def test_app_assets_and_single_journal(self):
         for url in ("/", "/base.css", "/app.js", "/tasks.js", "/reports.js", "/assistant.js", "/api/health"):

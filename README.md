@@ -1,5 +1,7 @@
 # 工作手记
 
+服务固定监听 `0.0.0.0:3002`。启动后，本机打开 [工作手记](http://127.0.0.1:3002)，局域网内的其他设备使用 `http://<服务器的局域网 IP>:3002`。如果端口 3002 已被占用，启动程序会报错退出。
+
 ## Linux 启动
 
 启动需要 Python 3.9 或更高版本，以及 `sqlite3` 标准库模块。在项目目录运行以下命令。
@@ -8,11 +10,11 @@
 ./start-journal.sh
 ```
 
-桌面环境会尝试自动打开浏览器。终端会显示本机访问地址，默认是 [http://127.0.0.1:8765](http://127.0.0.1:8765)。按 Ctrl+C 停止服务。可以用 `./start-journal.sh --port 8875 --data-dir ./journal-data` 指定端口和数据目录。
+桌面环境会尝试自动打开浏览器。终端会显示本机访问地址。按 Ctrl+C 停止服务。可以用 `./start-journal.sh --data-dir ./journal-data` 指定数据目录。
 
 ## Windows 启动
 
-解压整个压缩包到可写文件夹，双击 **start-journal.cmd**。Windows x64 发行包自带 Python 运行环境。浏览器会打开 [工作手记](http://127.0.0.1:8765)。使用期间保持启动窗口运行，结束时按 Ctrl+C 或关闭窗口。
+解压整个压缩包到可写文件夹，双击 **start-journal.cmd**。Windows x64 发行包自带 Python 运行环境。浏览器会打开工作手记。使用期间保持启动窗口运行，结束时按 Ctrl+C 或关闭窗口。
 
 ## 开始使用
 
@@ -47,4 +49,4 @@
 
 用 Windows Python 从 WSL 或其他网络共享目录启动时，数据库默认保存在 `%LOCALAPPDATA%\WorkJournal\<项目目录标识>\data`，启动窗口会显示实际路径。可用 `--data-dir` 指定已有的 Windows 本地数据目录。若共享目录已有记录，请在原环境中继续使用，或关闭服务后复制整个数据目录再指定新路径。直接在 Ubuntu 中运行时，默认使用项目内的 `data`。
 
-包内含 Python 和浏览器端完整源码。使用其他端口可在此目录运行 `runtime\python.exe server.py --port 8875 --open`。用 `runtime\python.exe -B -m unittest discover -s tests -v` 可运行自动化业务回归测试。自动化测试使用独立的临时数据。
+Windows 发行包内含 Python 和浏览器端完整源码。用 `runtime\python.exe -B -m unittest discover -s tests -v` 可运行自动化业务回归测试。自动化测试使用独立的临时数据。

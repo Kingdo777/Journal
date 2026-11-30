@@ -200,6 +200,10 @@ export function renderPlan(ctx) {
 }
 
 function data(ctx) { return ctx.state; }
+function submissionToken() {
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
+}
 function taskId(ctx) { return ctx.id; }
 function selectedWeek(ctx) { return monday(ctx.day||ctx.today); }
 function message(error) { return error?.message||String(error); }
@@ -298,7 +302,7 @@ export function openPlan(ctx) {
     inputField('title','新任务名称','text','','required')+
     '<div class="tw-form-grid">'+selectField('kind','任务类型',Object.entries(KINDS).map(([k,v])=>option(k,v,'short')).join(''))+
     selectField('parent_id','上级任务',option('','独立任务','')+taskChoices(tasks,'',t=>t.status==='active'))+'</div></fieldset>';
-  const clientToken=crypto.randomUUID();
+  const clientToken=submissionToken();
   const {form,closed}=formDialog(choices?'添加周计划':'新建任务并加入周计划',mode+select+create,'加入周计划',async f=>{
     const el=f.elements;
     const payload={week};
@@ -330,7 +334,7 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
   const editing=!!entry?.id, draft={...(entry||{}),...initial}, originalDay=draft.day||((ctx.page==='day')?ctx.day:null)||ctx.today;
   let state=data(ctx);
   const files=(draft.attachments||[]).map(f=>({id:f.id,name:f.name})), pending=[];
-  const clientToken=crypto.randomUUID();
+  const clientToken=submissionToken();
   const tasked=state.plans.find(p=>p.id===draft.plan_id)?.task_id||draft.task_id||preferredTaskId||'';
   const body=inputField('day','实际工作日期','date',originalDay,'required')+
     '<div class="tw-field-line">'+selectField('task_id','所属任务','','required')+

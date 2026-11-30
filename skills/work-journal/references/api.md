@@ -2,16 +2,16 @@
 
 ## 调用约定
 
-默认服务地址为 `http://127.0.0.1:8765`，启动时可另设端口。网页使用同源请求。除健康检查、下载和上传外，业务接口均为 `POST /api/<动作>`，正文是 UTF-8 JSON 对象，设置 `Content-Type: application/json`。普通 JSON 正文上限为 1.5 MiB。日期采用 `YYYY-MM-DD`，应用今天按北京时间计算。所有数据属于当前工作手记，无须工作区参数。
+服务固定监听 `0.0.0.0:3002`，端口被占用时启动失败。本机请求使用 `http://127.0.0.1:3002`，局域网客户端使用 `http://<服务器的局域网 IP>:3002`。网页使用同源请求。除健康检查、下载和上传外，业务接口均为 `POST /api/<动作>`，正文是 UTF-8 JSON 对象，设置 `Content-Type: application/json`。普通 JSON 正文上限为 1.5 MiB。日期采用 `YYYY-MM-DD`，应用今天按北京时间计算。所有数据属于当前工作手记，无须工作区参数。
 
-成功通常是 HTTP 200 和 JSON。错误带 `{"error":"原因"}`，400 包括字段不符、对象不存在、版本已经更新。403 为本机访问或同源条件不符，404 为资源不存在，415 为请求类型不支持。模型连接测试还要检查响应中的 `ok`。发生错误时先检查响应。确认写入状态未知时，按对应接口的重试约定处理。
+成功通常是 HTTP 200 和 JSON。错误带 `{"error":"原因"}`，400 包括字段不符、对象不存在、版本已经更新。403 表示请求主机或来源校验失败，404 为资源不存在，415 为请求类型不支持。模型连接测试还要检查响应中的 `ok`。发生错误时先检查响应。确认写入状态未知时，按对应接口的重试约定处理。
 
 以下命令读取运行中服务的状态和指定日期所在周的报告。查询本周时可传入应用返回的 `today`。
 
 ```sh
-curl -sS http://127.0.0.1:8765/api/health
-curl -sS http://127.0.0.1:8765/api/state -H 'Content-Type: application/json' -d '{}'
-curl -sS http://127.0.0.1:8765/api/report.get -H 'Content-Type: application/json' -d '{"period":"week","day":"2026-11-30"}'
+curl -sS http://127.0.0.1:3002/api/health
+curl -sS http://127.0.0.1:3002/api/state -H 'Content-Type: application/json' -d '{}'
+curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json' -d '{"period":"week","day":"2026-11-30"}'
 ```
 
 ## 任务、周计划与进展
