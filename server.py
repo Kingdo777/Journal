@@ -1,5 +1,6 @@
 """工作手记的本机 HTTP 服务。仅使用 Python 标准库。"""
 import argparse
+import hashlib
 from contextlib import closing
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,10 +25,25 @@ import sample
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
-DATA = Path(os.environ.get("WORKLOG_DATA_DIR", ROOT / "data")).resolve()
+DATA = ROOT / "data"
 MAX_ATTACHMENT = 32 * 1024 * 1024
 INIT_LOCK = Lock()
 INITIALIZED = set()
+
+
+def data_directory(root, override=None):
+    if override:
+        return Path(override).expanduser().resolve()
+    portable = root / "data"
+    if os.name != "nt" or not root.drive.startswith("\\\\"):
+        return portable
+    # Windows SQLite cannot rely on file locks through a WSL/network share.
+    key = str(root).casefold().replace("\\\\wsl.localhost\\", "\\\\wsl$\\", 1)
+    installation = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    local = Path(os.environ["LOCALAPPDATA"]) / "WorkJournal" / installation / "data"
+    if any(db.stat().st_size for db in portable.glob("*.sqlite3*")):
+        raise SystemExit(f"共享目录中已有数据库，请在原环境使用 {portable}，或关闭服务后将整个数据目录复制到本机磁盘并用 --data-dir 指定。")
+    return local
 
 
 def connection(space="personal"):
@@ -195,8 +211,7 @@ def main():
     parser.add_argument("--data-dir", type=Path)
     args = parser.parse_args()
     global DATA
-    if args.data_dir:
-        DATA = args.data_dir.resolve()
+    DATA = data_directory(ROOT, args.data_dir or os.environ.get("WORKLOG_DATA_DIR"))
     if args.collect or args.collect_if_due:
         with closing(connection()) as db:
             outcome = collector.tick(db) if args.collect_if_due else collector.dispatch(db, "collector.run", {"day": args.day})
@@ -216,6 +231,13 @@ def main():
             webbrowser.open(url)
             return
         raise
+    try:
+        with closing(connection()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+    except (OSError, sqlite3.Error) as error:
+        server.server_close()
+        raise SystemExit(f"数据库无法读写：{DATA}（{error}）") from error
     stop = Event()
     Thread(target=run_scheduler, args=(stop,), daemon=True).start()
     print(f"工作手记  {url}\n数据目录  {DATA}", flush=True)
