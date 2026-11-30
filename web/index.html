@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#162d2a">
+  <title>工作手记</title>
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="tasks.css">
+  <link rel="stylesheet" href="reports.css">
+  <link rel="stylesheet" href="assistant.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#view">跳到正文</a>
+  <div id="app">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#home" aria-label="工作手记首页"><span class="brand-mark"><i></i><i></i><i></i></span><b>工作手记</b></a>
+      <div class="side-group-label">工作空间</div>
+      <nav id="primary-nav" aria-label="工作空间"></nav>
+      <div class="side-group-label">工作报告</div>
+      <nav id="report-nav" aria-label="工作报告"></nav>
+      <div class="side-bottom"><nav id="settings-nav" aria-label="配置"></nav>
+        <label class="space-picker"><span class="space-icon" aria-hidden="true">W</span><span><small>当前工作区</small><select id="workspace" aria-label="切换工作区"><option value="personal">个人工作区</option><option value="demo">示例工作区</option></select></span></label>
+      </div>
+    </aside>
+    <div class="main-shell">
+      <header class="topbar"><div class="crumb"><button type="button" id="menu-toggle" aria-label="打开或收起导航">☰</button><span class="crumb-base">工作空间</span><span class="crumb-sep">/</span><span id="crumb-current">本周总览</span></div>
+        <div class="top-actions"><span class="demo-note" id="space-label"></span><button type="button" class="btn assistant-toggle" id="assistant-toggle"></button></div>
+      </header>
+      <main id="view" tabindex="-1" aria-live="polite"><p class="loading">正在打开工作手记…</p></main>
+    </div>
+  </div>
+  <div id="toast-area" role="status"></div>
+</body></html>
