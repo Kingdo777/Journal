@@ -113,29 +113,29 @@ def _compose(data):
         by_project[entry["root_id"]].append(entry)
 
     if period == "day":
-        due_today = [plan for plan in plans if data["day"] in (plan.get("due"),plan.get("occurrence"))]
+        due_today = [plan for plan in plans if data["day"] == plan.get("due")]
         if due_today:
-            lines.append("## 当日到期目标")
+            lines.append("## 当日到期任务")
             for plan in due_today:
-                lines.append(f"- {plan['task_path']} · {plan['title']}（{_status(plan)}）")
+                lines.append(f"- {plan['task_path']}（{_status(plan)}）")
             lines.append("")
         lines.append("## 当日进展")
         if not entries:
             lines.append("当天暂无已确认进展。")
         for group in by_plan.values():
-            lines.extend(["", f"### {group[0]['task_path']} · {group[0]['plan_title']}"])
+            lines.extend(["", f"### {group[0]['task_path']}"])
             for entry in group:
                 lines.extend(_entry_lines(entry))
     elif period == "week":
-        lines.append(f"本周安排 {len(plans)} 项周目标，已完成 {sum(p['status'] == 'done' for p in plans)} 项，记录 {len(entries)} 条进展。")
+        lines.append(f"本周安排 {len(plans)} 项任务，已完成 {sum(p['status'] == 'done' for p in plans)} 项，记录 {len(entries)} 条进展。")
         lines.append("")
-        lines.append("## 本周目标与结果")
+        lines.append("## 本周计划与进展")
         if not plans:
-            lines.append("本周暂无已排入的周目标。")
+            lines.append("本周尚未安排任务。")
         for plan in plans:
-            lines.extend(["", f"### {plan['title']} · {_status(plan)}", plan["task_path"]])
+            lines.extend(["", f"### {plan['task_path']} · {_status(plan)}"])
             if plan.get("due"):
-                lines[-1] += " · 到期 " + plan["due"]
+                lines.append("任务截止日 " + plan["due"])
             if not by_plan[plan["id"]]:
                 lines.append("- 本周暂无已确认进展。")
             for entry in by_plan[plan["id"]]:
@@ -165,22 +165,21 @@ def _compose(data):
     if period != "day":
         if data["occurrences"]:
             counts = data["occurrences"]
-            lines.extend(["", "## 周期执行", f"本期安排 {counts['total']} 次，完成 {counts['done']} 次，放弃 {counts['dropped']} 次，到期待处理 {counts['due_open']} 次，尚未到期 {counts['scheduled_open']} 次。"])
+            lines.extend(["", "## 周期执行", f"本期共安排 {counts['total']} 次周期执行。"])
         if data["ongoing"]:
             lines.extend(["", "## 常设工作"])
             for name, count in data["ongoing"]:
                 lines.append(f"- {name} · {count} 条处理记录")
-        # Weekly details already list each goal with its status and deadline.
         follow_up = data["open_plans"] if period != "week" else [p for p in data["open_plans"] if p["status"] == "paused"]
         if follow_up:
             lines.extend(["", "## " + ("挂起待跟进" if period == "week" else "待跟进事项")])
             for plan in follow_up:
                 due = f"，到期 {plan['due']}" if plan.get("due") else ""
-                lines.append(f"- {plan['task_path']} · {plan['title']}（{_status(plan)}{due}）")
+                lines.append(f"- {plan['task_path']}（{_status(plan)}{due}）")
         if data["upcoming"]:
             lines.extend(["", "## 下期已排计划"])
             for plan in data["upcoming"]:
-                lines.append(f"- {plan['task_path']} · {plan['title']}")
+                lines.append(f"- {plan['task_path']}")
     if data.get("through") and period != "day":
         lines[2:2] = ["统计截至 " + data["through"] + "。", ""]
     return "\n".join(lines)
@@ -209,9 +208,16 @@ def _build(db, period, day):
     all_plans = {plan["id"]: plan for plan in data["plans"]}
     paths = {tid: _ancestors(tid, tasks) for tid in tasks}
 
+    # A report for a past period uses the task's status at the end of that period.
+    cutoff_status = {}
+    for event in sorted(data["events"], key=lambda e: (e["created_at"], e["id"]), reverse=True):
+        if event["day"] > last and event["before"]:
+            cutoff_status[event["task_id"]] = event["before"]
+
     def describe_plan(plan):
         path = paths[plan["task_id"]]
         return {**plan, "task_path": " / ".join(tasks[i]["title"] for i in path),
+                "status": cutoff_status.get(plan["task_id"], plan["status"]),
                 "root_id": path[0], "root_title": tasks[path[0]]["title"]}
 
     entries = []
@@ -228,18 +234,7 @@ def _build(db, period, day):
         (describe_plan(p) for p in all_plans.values() if first_week <= p["week"] <= last),
         key=lambda p: (p["week"], p.get("due") or "9999", p["title"], p["id"]),
     )
-    # A week can span two reporting months. Undo later transitions in reverse order
-    # to recover the cutoff status for an occurrence that belongs to the earlier month.
-    later = sorted((event for event in data.get("plan_events", []) if event["day"] > last),
-                   key=lambda event: (event["created_at"], event["id"]), reverse=True)
-    cutoff_status = {}
-    for event in later:
-        cutoff_status[event["plan_id"]] = event["before"]
-    last_by_lineage = {}
-    for plan in plans:
-        if plan["id"] in cutoff_status:
-            plan["status"] = cutoff_status[plan["id"]]
-        last_by_lineage[plan.get("lineage") or plan["id"]] = plan
+    last_by_task = {plan["task_id"]: plan for plan in plans}
 
     events = sorted((e for e in data["events"] if first <= e["day"] <= last),
                     key=lambda e: (e["day"], e["created_at"], e["id"]), reverse=True)
@@ -264,18 +259,9 @@ def _build(db, period, day):
             completions.setdefault(tid, {"task_id":tid, "day":created,
                                           "task_path":" / ".join(tasks[i]["title"] for i in paths[tid])})
 
-    recurring = {}
-    for plan in last_by_lineage.values():
-        if plan.get("occurrence") and first <= plan["occurrence"] <= last:
-            recurring[plan["task_id"], plan["occurrence"]] = plan["status"]
-    counts = {}
-    if recurring:
-        cutoff = min(domain._today(), end).isoformat()
-        open_dates = [date for (_, date), status in recurring.items() if status in ("active", "paused")]
-        counts = {"total": len(recurring), "done": list(recurring.values()).count("done"),
-                  "dropped": list(recurring.values()).count("dropped"),
-                  "open": len(open_dates), "due_open": sum(day <= cutoff for day in open_dates),
-                  "scheduled_open": sum(day > cutoff for day in open_dates)}
+    recurring = {(plan["task_id"], day) for plan in plans for day in plan["occurrences"]
+                 if first <= day <= last}
+    counts = {"total": len(recurring)} if recurring else {}
     ongoing = defaultdict(int)
     for entry in entries:
         owner = next((i for i in reversed(paths[entry["task_id"]]) if tasks[i]["kind"] == "ongoing"), None)
@@ -288,20 +274,18 @@ def _build(db, period, day):
         if plan["status"] not in ("active", "paused"):
             return False
         if next_first <= plan["week"] <= next_last:
-            return plan["origin"] != "carried"
-        # A Friday deadline can fall in the next month while the weekly goal
-        # is filed under a Monday in the current month.
+            return True
+        # One membership can span two months at a calendar boundary.
         crosses_week = period in ("month", "year") and first_week <= plan["week"] <= last
-        due = plan.get("occurrence") or plan.get("due") or ""
-        return crosses_week and next_first <= due <= next_last
+        dates = [*plan["occurrences"], plan.get("due") or ""]
+        return crosses_week and any(next_first <= date <= next_last for date in dates)
 
-    upcoming_by_lineage = {}
-    for p in sorted(all_plans.values(), key=lambda p: p["week"]):
-        if p["id"] in cutoff_status:
-            p = {**p, "status": cutoff_status[p["id"]]}
+    upcoming_by_task = {}
+    for raw in sorted(all_plans.values(), key=lambda p: p["week"]):
+        p = describe_plan(raw)
         if end < next_start and in_next_period(p):
-            upcoming_by_lineage.setdefault(p["lineage"], describe_plan(p))
-    upcoming = list(upcoming_by_lineage.values())
+            upcoming_by_task.setdefault(p["task_id"], p)
+    upcoming = list(upcoming_by_task.values())
     upcoming.sort(key=lambda p: (p["week"], p["title"]))
     root_ids = {entry["root_id"] for entry in entries}
     today = domain._today()
@@ -311,8 +295,8 @@ def _build(db, period, day):
               "tasks": [tasks[i] for i in sorted(root_ids)], "completions": list(completions.values()),
               "reopened": reopened, "upcoming": upcoming, "occurrences": counts,
               "ongoing": [(tasks[k]["title"], v) for k, v in ongoing.items()],
-              "open_plans": [p for p in last_by_lineage.values() if p["status"] in ("active","paused")
-                             and p["lineage"] not in upcoming_by_lineage],
+              "open_plans": [p for tid,p in last_by_task.items() if p["status"] in ("active","paused")
+                             and tid not in upcoming_by_task],
               "stats": {"entries": len(entries), "tasks": len(root_ids),
                         "completed": len(completions), "attachments": sum(len(e["attachments"]) for e in entries)},
               "archives": _archive_list(db, period, start)}

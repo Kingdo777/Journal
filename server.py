@@ -20,7 +20,6 @@ import assistant_service
 import collector
 import domain
 import reports
-import sample
 
 
 ROOT = Path(__file__).resolve().parent
@@ -41,52 +40,47 @@ def data_directory(root, override=None):
     key = str(root).casefold().replace("\\\\wsl.localhost\\", "\\\\wsl$\\", 1)
     installation = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     local = Path(os.environ["LOCALAPPDATA"]) / "WorkJournal" / installation / "data"
-    if any(db.stat().st_size for db in portable.glob("*.sqlite3*")):
+    if any(db.stat().st_size for db in portable.glob("personal.sqlite3*")):
         raise SystemExit(f"共享目录中已有数据库，请在原环境使用 {portable}，或关闭服务后将整个数据目录复制到本机磁盘并用 --data-dir 指定。")
     return local
 
 
-def connection(space="personal"):
-    if space not in {"personal", "demo"}:
-        raise ValueError("未知工作区")
+def connection():
     DATA.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DATA / f"{space}.sqlite3", timeout=20)
+    path = DATA / "personal.sqlite3"
+    db = sqlite3.connect(path, timeout=20)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA busy_timeout=20000")
     try:
         with INIT_LOCK:
-            if space not in INITIALIZED:
+            if path not in INITIALIZED:
                 db.execute("PRAGMA journal_mode=WAL")
                 with db:
                     db.execute("CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, body BLOB NOT NULL)")
                     for module in (domain, reports, assistant_service, collector):
                         module.init(db)
-                if space == "demo":
-                    with db:
-                        db.execute("BEGIN IMMEDIATE")
-                        sample.populate(db)
-                INITIALIZED.add(space)
+                INITIALIZED.add(path)
         return db
     except Exception:
         db.close()
         raise
 
 
-def state(db, day, space):
+def state(db, day):
     with db:
         db.execute("BEGIN IMMEDIATE")
         result = domain.state(db, day)
-    result.update(today=domain._today().isoformat(), workspace=space,
+    result.update(today=domain._today().isoformat(),
                   settings=assistant_service.settings(db), collector=collector.settings(db))
     return result
 
 
-def dispatch(db, action, data, space):
+def dispatch(db, action, data):
     if action == "state":
-        return state(db, data.get("day") or domain._today().isoformat(), space)
+        return state(db, data.get("day") or domain._today().isoformat())
     group = action.partition(".")[0]
-    if group in {"task", "plan", "entry"}:
+    if group in {"task", "plan", "entry", "day"}:
         with db:
             db.execute("BEGIN IMMEDIATE")
             return domain.command(db, action, data)
@@ -137,10 +131,9 @@ class Request(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self.respond(200, {"app": "work-journal", "today": domain._today().isoformat(), "version": "1.0"})
         if path.startswith("/files/"):
-            space = parse_qs(parts.query).get("space", ["personal"])[0]
-            if space not in {"demo", "personal"}:
-                return self.respond(400, {"error": "未知工作区"})
-            with closing(connection(space)) as db:
+            if parse_qs(parts.query).get("space", ["personal"])[0] != "personal":
+                return self.respond(404, {"error": "附件不存在"})
+            with closing(connection()) as db:
                 f = db.execute("SELECT * FROM files WHERE id=?", (path.removeprefix("/files/"),)).fetchone()
                 if not f:
                     return self.respond(404, {"error": "附件不存在"})
@@ -162,8 +155,10 @@ class Request(BaseHTTPRequestHandler):
             parts = urlsplit(self.path)
             if not parts.path.startswith("/api/"):
                 return self.respond(404, {"error": "接口不存在"})
-            space = self.headers.get("X-Workspace", "")
-            with closing(connection(space)) as db:
+            # A stale example tab must not write to the journal after an upgrade.
+            if self.headers.get("X-Workspace", "personal") != "personal":
+                return self.respond(409, {"error": "请刷新工作手记后重试"})
+            with closing(connection()) as db:
                 if parts.path == "/api/upload":
                     name = parse_qs(parts.query).get("name", [""])[0].replace("\\", "/").split("/")[-1]
                     if not name.strip() or len(name) > 240 or any(ord(c) < 32 for c in name):
@@ -179,7 +174,7 @@ class Request(BaseHTTPRequestHandler):
                 data = json.loads(self.get_body(1536 * 1024))
                 if not isinstance(data, dict):
                     raise ValueError("请求格式无效")
-                result = dispatch(db, parts.path[5:], data, space)
+                result = dispatch(db, parts.path[5:], data)
                 db.commit()
             self.respond(200, result)
         except (ValueError, TypeError, KeyError, sqlite3.IntegrityError) as error:

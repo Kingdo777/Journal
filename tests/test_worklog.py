@@ -43,9 +43,8 @@ class WorklogTests(unittest.TestCase):
     def task(self, title="开发日报", kind="long", **values):
         return self.command("task.save", title=title, kind=kind, **values)["id"]
 
-    def plan(self, task, title="验证模型连接", **values):
-        data = {"task_id": task, "title": title, "week": self.day.isoformat(), **values}
-        return self.command("plan.save", **data)["id"]
+    def plan(self, task):
+        return self.command("plan.save", task_id=task, week=self.day.isoformat())["id"]
 
     def test_reopen_keeps_task_identity_and_respects_task_kind(self):
         task = self.task()
@@ -61,30 +60,80 @@ class WorklogTests(unittest.TestCase):
                 self.command("task.status", id=template, status="done")
             for status in ("dropped", "active"):
                 self.command("task.status", id=template, status=status)
-            goal = self.plan(template, title="处理本次工作")
-            for status in ("done", "active"):
-                self.command("plan.status", id=goal, status=status)
+            self.plan(template)
+            self.command("task.status", id=template, status="paused")
+            member = next(p for p in self.state()["plans"] if p["task_id"] == template)
+            self.assertEqual(member["status"], "paused")
         child = self.task("子任务", "short", parent_id=task)
         with self.assertRaises(ValueError):
             self.command("task.save", id=task, parent_id=child)
 
-    def test_weekly_preview_does_not_freeze_an_unfinished_goal(self):
-        plan = self.plan(self.task(), due="2026-12-02")
-        next_week = "2026-12-07"
-        projected = self.state(next_week)["plans"]
-        self.assertEqual({x["origin"] for x in projected}, {"planned", "carried"})
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 1)
-        self.command("plan.status", id=plan, status="done")
-        self.assertEqual(len(self.state(next_week)["plans"]), 1)
-        self.command("plan.status", id=plan, status="paused")
-        self.day = date.fromisoformat(next_week)
-        first, carried = self.state()["plans"]
-        self.assertEqual((carried["lineage"], carried["due"], carried["status"]),
-                         (first["lineage"], "2026-12-02", "paused"))
-        self.command("plan.status", id=carried["id"], status="done")
-        self.assertEqual([(p["id"], p["status"]) for p in self.state()["plans"]],
-                         [(plan, "paused"), (carried["id"], "done")])
-        self.assertEqual(len(self.state("2026-12-14")["plans"]), 2)
+    def test_weekly_plan_membership_uses_task_fields_and_only_selected_weeks(self):
+        task = self.task("发布验收", due="2026-12-04")
+        first = self.command("plan.save", task_id=task)
+        repeated = self.command("plan.save", task_id=task, week="2026-12-03")
+        self.assertEqual(first["id"], repeated["id"])
+        self.assertEqual(self.state("2026-12-07")["plans"], self.state()["plans"])
+        self.command("task.save", id=task, title="发布检查", due="2026-12-06")
+        self.command("task.status", id=task, status="done")
+        member, = self.state()["plans"]
+        self.assertEqual((member["title"], member["due"], member["status"]), ("发布检查", "2026-12-06", "done"))
+        self.assertEqual(member["id"], first["id"])
+        for status in ("done", "paused", "dropped"):
+            self.command("task.status", id=task, status=status)
+            with self.assertRaisesRegex(ValueError, "进行中"):
+                self.command("plan.save", task_id=task, week="2026-12-07")
+        self.command("task.status", id=task, status="active")
+        second = self.command("plan.save", task_id=task, week="2026-12-07")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(len(self.state()["plans"]), 2)
+
+    def test_create_subtask_in_week_is_atomic_and_idempotent(self):
+        parent = self.task()
+        payload = dict(week="2026-12-09", new_task={"title":"回归验证","parent_id":parent}, client_token="create-once")
+        created = self.command("plan.save", **payload)
+        self.assertEqual(self.command("plan.save", **payload), created)
+        state = self.state()
+        self.assertEqual(len(state["tasks"]), 2)
+        member, = state["plans"]
+        self.assertEqual((member["week"], member["task_id"]), ("2026-12-07", created["task_id"]))
+        self.assertEqual(next(t for t in state["tasks"] if t["id"]==member["task_id"])["parent_id"], parent)
+        with self.assertRaises(ValueError):
+            self.command("plan.save", week="invalid", new_task={"title":"不应保存"})
+        self.assertEqual(len(self.state()["tasks"]), 2)
+
+    def test_legacy_multiple_plans_display_all_progress_and_preserve_original_links(self):
+        task = self.task("测试")
+        week = self.day.isoformat()
+        with self.db:
+            for ident in ("old-first", "old-second"):
+                row = dict(id=ident, task_id=task, week=week, title=ident, due="2026-12-02",
+                           status="done", origin="planned", occurrence=None, lineage=ident, updated_at=domain._now())
+                domain._write(self.db, "plans", row)
+                self.db.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                ("entry-"+ident,ident,week,ident,ident,"[]","manual",row["updated_at"],row["updated_at"],1))
+        state = self.state()
+        member, = state["plans"]
+        self.assertEqual((member["id"], member["title"], member["status"], member["due"]), ("old-first","测试","active",None))
+        self.assertEqual({(e["id"], e["plan_id"]) for e in state["entries"]},
+                         {("entry-old-first","old-first"),("entry-old-second","old-first")})
+        self.assertEqual(self.command("plan.save", task_id=task)["id"], member["id"])
+        self.command("entry.save", id="entry-old-second", plan_id="old-first", detail="更新正文")
+        self.assertEqual(self.db.execute("SELECT plan_id FROM entries WHERE id='entry-old-second'").fetchone()[0], "old-second")
+        self.command("entry.save", day=week, title="继续", plan_id="old-second")
+        self.assertEqual(len(self.state()["entries"]), 3)
+
+    def test_task_and_work_day_can_link_progress_without_a_separate_plan_form(self):
+        task = self.task()
+        with self.assertRaises(ValueError):
+            self.command("entry.save", day="2026-12-07", task_id=task, title=" ")
+        self.assertEqual(self.state()["plans"], [])
+        saved = self.command("entry.save", day="2026-12-07", task_id=task, title="完成验收")
+        entry, = self.state()["entries"]
+        member, = self.state()["plans"]
+        self.assertEqual((entry["plan_id"], member["task_id"], member["week"]), (member["id"], task, "2026-12-07"))
+        with self.assertRaisesRegex(ValueError,"不一致"):
+            self.command("entry.save", id=saved["id"], plan_id=member["id"], task_id=self.task("其他"))
 
     def test_edit_progress_validates_week_attachments_and_revision(self):
         task = self.task()
@@ -106,22 +155,59 @@ class WorklogTests(unittest.TestCase):
         self.assertEqual(entries[0]["title"], "已接通并验证")
         self.assertEqual(entries[0]["attachments"], [{"id": "art", "name": "截图.png"}])
 
-    def test_recurring_pause_resume_and_independent_overdue_occurrences(self):
-        task = self.task("周五巡检", "recurring", repeat_days=7, anchor="2026-12-04", auto_plan=True)
-        self.assertEqual(self.state()["plans"][0]["occurrence"], "2026-12-04")
+    def test_recurring_pause_resume_keeps_one_membership_per_week(self):
+        task = self.task("质量巡检", "recurring", repeat_days=2, anchor="2026-12-04", auto_plan=True)
+        preview, = self.state()["plans"]
+        self.assertEqual(preview["occurrences"], ["2026-12-04", "2026-12-06"])
+        self.assertIsNone(preview["due"])
         self.command("task.status", id=task, status="paused")
         self.assertEqual(self.state()["plans"], [])
         self.day = date(2026, 12, 7)
         self.command("task.status", id=task, status="active")
-        future = self.state()["plans"][0]
-        self.command("plan.save", id=future["id"], expected_updated_at=future["updated_at"], title="本期巡检")
+        preview, = self.state()["plans"]
+        self.assertEqual(self.command("plan.save", task_id=task)["id"], preview["id"])
         self.day = date(2026, 12, 18)
-        current = {p["occurrence"]: p for p in self.state()["plans"] if p["week"] == "2026-12-14"}
-        self.assertEqual(set(current), {"2026-12-11", "2026-12-18"})
-        self.assertNotEqual(current["2026-12-11"]["lineage"], current["2026-12-18"]["lineage"])
-        self.command("plan.status", id=current["2026-12-11"]["id"], status="done")
-        self.assertEqual(next(p for p in self.state()["plans"] if p["id"] == current["2026-12-18"]["id"])["status"], "active")
-        self.assertEqual(len(self.state()["plans"]), 3)
+        previous, current = self.state()["plans"]
+        self.assertEqual(previous["occurrences"], ["2026-12-08", "2026-12-10", "2026-12-12"])
+        self.assertEqual(current["occurrences"], ["2026-12-14", "2026-12-16", "2026-12-18", "2026-12-20"])
+
+    def test_key_progress_round_trip_and_omitted_field_edits(self):
+        plan = self.plan(self.task())
+        props = dict(plan_id=plan, day=self.day.isoformat(), title="完成验收")
+        key = self.command("entry.save", **props, is_key=True)["id"]
+        ordinary = self.command("entry.save", **props)["id"]
+        self.command("entry.save", id=key, detail="已签收")
+        flags = {e["id"]: e["is_key"] for e in self.state()["entries"]}
+        self.assertIs(flags[key], True)
+        self.assertIs(flags[ordinary], False)
+        for invalid in (None, 1, "false", []):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.command("entry.save", id=key, is_key=invalid)
+        self.command("entry.save", id=key, is_key=False)
+        self.command("entry.save", id=ordinary, is_key=True)
+        flags = {e["id"]: e["is_key"] for e in self.state()["entries"]}
+        self.assertIs(flags[key], False)
+        self.assertIs(flags[ordinary], True)
+
+    def test_key_progress_migrates_existing_records_once(self):
+        plan = self.plan(self.task())
+        self.db.execute("DROP TABLE entries")
+        self.db.execute("""CREATE TABLE entries (
+            id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id),
+            day TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+            attachments TEXT NOT NULL, source TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        stamp = "2026-11-30T00:00:00+00:00"
+        self.db.execute("""INSERT INTO entries VALUES
+            ('legacy', ?, ?, '验收', '核对清单', '[]', 'manual', ?, ?)""",
+                        (plan, self.day.isoformat(), stamp, stamp))
+        domain.init(self.db)
+        entry, = self.state()["entries"]
+        self.assertEqual((entry["id"], entry["detail"], entry["updated_at"]), ("legacy", "核对清单", stamp))
+        self.assertIs(entry["is_key"], False)
+        self.command("entry.save", id="legacy", is_key=True)
+        domain.init(self.db)
+        self.assertIs(self.state()["entries"][0]["is_key"], True)
 
     def test_reports_follow_work_day_reopen_and_preserve_sent_editions(self):
         self.day = date(2026, 12, 28)
@@ -144,33 +230,40 @@ class WorklogTests(unittest.TestCase):
         self.assertEqual(reports.dispatch(self.db, "report.archive", request), sent)
         self.assertNotIn("改后结果", sent["markdown"])
 
-    def test_month_end_counts_occurrence_at_actual_cutoff(self):
+    def test_month_end_uses_task_status_at_cutoff(self):
         task = self.task("月底巡检", "recurring", repeat_days=7, anchor="2026-11-30", auto_plan=True)
         plan = self.state()["plans"][0]
         self.assertEqual(plan["task_id"], task)
         self.day = date(2026, 12, 1)
-        self.command("plan.status", id=plan["id"], status="done")
-        counts = reports.build(self.db, "month", "2026-11-30")["occurrences"]
-        self.assertEqual((counts["total"], counts["done"], counts["open"]), (1, 0, 1))
+        self.command("task.status", id=task, status="paused")
+        report = reports.build(self.db, "month", "2026-11-30")
+        self.assertEqual(report["occurrences"]["total"], 1)
+        self.assertEqual(report["plans"][0]["status"], "active")
 
     def test_assistant_only_drafts_and_uses_the_selected_scope(self):
+        assistant_service.dispatch(self.db, "model.save", {"base_url":"http://localhost/v1", "model":"test"})
         task = self.task("常设告警", "ongoing")
-        unique = self.plan(task, title="处理告警")
-        self.plan(self.task("另一项目"), title="完成联调")
+        unique = self.plan(task)
+        self.plan(self.task("另一项目"))
         chat = {"task_id": task, "day": self.day.isoformat(), "message": "今天处理了 8 条告警，明天继续。"}
-        reply = assistant_service.dispatch(self.db, "assistant.chat", chat)
-        self.assertEqual((reply["mode"],reply["intent"]), ("offline","draft"))
+        proposal = {"intent":"draft", "drafts":[{"title":"处理了 8 条告警", "plan_id":unique}]}
+        with patch.object(assistant_service, "_completion", return_value=json.dumps(proposal)) as infer:
+            reply = assistant_service.dispatch(self.db, "assistant.chat", chat)
+            context = json.loads(infer.call_args.args[2][-1]["content"])["工作记录上下文"]
+        self.assertEqual([row["id"] for row in context["当周计划"]], [unique])
+        self.assertEqual((reply["mode"],reply["intent"]), ("model","draft"))
         self.assertEqual([r["plan_id"] for r in reply["drafts"]], [unique])
         self.assertNotIn("明天", reply["drafts"][0]["title"])
         self.assertEqual(self.state()["entries"], [])
         self.command("entry.save", **reply["drafts"][0])
-        query = assistant_service.dispatch(self.db, "assistant.chat", {**chat,"message": "今天进展如何？"})
+        with patch.object(assistant_service, "_completion", return_value=json.dumps({"intent":"query"})):
+            query = assistant_service.dispatch(self.db, "assistant.chat", {**chat,"message": "今天进展如何？"})
         self.assertEqual(query["intent"], "query")
         self.assertIn("8 条告警", query["reply"])
         self.assertEqual(len(self.state()["entries"]), 1)
 
     def test_collector_only_reads_selected_fixture_and_confirmation_is_idempotent(self):
-        goal = self.plan(self.task())
+        goal = self.plan(self.task("模型连接"))
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder).resolve()
             logs = base / "sessions"
@@ -194,10 +287,14 @@ class WorklogTests(unittest.TestCase):
                 collector.dispatch(self.db, "collector.update", {"id":item["id"], "title":"人工校正"})
                 self.assertEqual(collector.dispatch(self.db, "collector.run", day)["added"], 0)
                 self.assertEqual(self.state()["entries"], [])
-                confirmed = collector.dispatch(self.db, "collector.confirm", {"id":item["id"]})
+                chosen = self.task("另一项联调")
+                confirmed = collector.dispatch(self.db, "collector.confirm", {"id":item["id"], "is_key":True, "task_id":chosen})
                 self.assertEqual(confirmed, collector.dispatch(self.db, "collector.confirm", {"id":item["id"]}))
             entry, = self.state()["entries"]
+            member = next(p for p in self.state()["plans"] if p["id"] == entry["plan_id"])
+            self.assertEqual(member["task_id"], chosen)
             self.assertEqual((entry["title"], entry["source"]), ("人工校正","codex"))
+            self.assertIs(entry["is_key"], True)
 
 
 if __name__ == "__main__":

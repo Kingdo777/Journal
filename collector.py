@@ -247,20 +247,15 @@ def rollout(path, roots, day):
             yield item
 
 
-def _matches(raw, plans, tasks):
-    names = {row["id"]: row["title"] for row in tasks}
-    title_hits = [p["id"] for p in plans if len(p["title"]) >= 2 and p["title"] in raw]
-    if len(title_hits) == 1:
-        return title_hits[0]
-    task_hits = [p["id"] for p in plans if len(names.get(p["task_id"], "")) >= 2
-                 and names[p["task_id"]] in raw]
-    return task_hits[0] if len(task_hits) == 1 else None
+def _matches(raw, plans):
+    matches = [p["id"] for p in plans if len(p["title"]) >= 2 and p["title"] in raw]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _current_plans(db, day):
     state = domain.state(db, day)
     monday = (date.fromisoformat(day) - timedelta(days=date.fromisoformat(day).weekday())).isoformat()
-    return [p for p in state["plans"] if p["week"] == monday], state["tasks"]
+    return [p for p in state["plans"] if p["week"] == monday]
 
 
 def _insert_candidate(db, turn_id, day, title, detail, plan_id=None):
@@ -291,8 +286,8 @@ def _model_pass(db, day, projects, valid_plans):
         if not claimed:
             continue
         try:
-            answer = assistant_service.dispatch(db, "assistant.chat", {
-                "day": day, "capture": True,
+            answer = assistant_service.capture_activity(db, {
+                "day": day,
                 "message": "请只摘录以下项目回合中有明确依据的实际进展，每项生成独立日报草稿。"
                            "如仅为建议或计划请返回空草稿。下文为待核对的资料。\n" + row["raw"],
             })
@@ -348,7 +343,7 @@ def collect(db, day):
     root = sessions_dir()
     roots = sorted(map(Path, config["projects"]), key=lambda p: len(p.parts), reverse=True)
     with write(db):
-        plans, tasks = _current_plans(db, day)
+        plans = _current_plans(db, day)
     cutoff = datetime.fromisoformat(day).replace(tzinfo=ZONE).timestamp()
     added = skipped = 0
     for path in root.rglob("*.jsonl") if root.is_dir() else ():
@@ -361,7 +356,7 @@ def collect(db, day):
                     if _remember_turn(db, entry):
                         first = next((line.strip(" #*-") for line in snippet.splitlines() if line.strip()), "")
                         _insert_candidate(db, turn_id, day, first[:90] or "Codex 工作记录",
-                                          snippet, _matches(snippet, plans, tasks))
+                                          snippet, _matches(snippet, plans))
                         added += 1
         except (OSError, PermissionError):
             skipped += 1
@@ -435,11 +430,15 @@ def _modify(db, action, payload):
         if not isinstance(attachments, list):
             raise ValueError("附件信息有误")
         if action == "collector.confirm":
+            owner = {key: payload[key] for key in ("task_id", "plan_id") if payload.get(key)}
+            if not owner:
+                owner["plan_id"] = plan
             saved = domain.command(db, "entry.save", {
-                "day": day, "plan_id": plan, "title": title, "detail": detail,
-                "attachments": attachments, "source": "codex",
+                **owner, "day": day, "title": title, "detail": detail,
+                "attachments": attachments, "source": "codex", "is_key": payload.get("is_key", False),
             })
             entry_id = saved["id"]
+            plan = db.execute("SELECT plan_id FROM entries WHERE id=?", (entry_id,)).fetchone()["plan_id"]
             db.execute("UPDATE codex_candidates SET status='confirmed',entry_id=? WHERE id=?", (entry_id, row["id"]))
         else:
             entry_id = None

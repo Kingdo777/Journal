@@ -1,11 +1,16 @@
 """Use real HTTP parsing/serialization and an isolated SQLite database."""
 import io
 import json
+from contextlib import closing
+from datetime import date
 from pathlib import Path
+import socket
+import ssl
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from unittest.mock import patch
 
@@ -25,11 +30,12 @@ class MemoryTransport:
         self.outgoing.extend(data)
 
 
-def http(method, url, body=None, space="personal", content_type="application/json"):
+def http(method, url, body=None, content_type="application/json", legacy_workspace=None):
     if isinstance(body, dict):
         body = json.dumps(body, ensure_ascii=False).encode()
     body = body or b""
-    headers = f"{method} {url} HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nX-Workspace: {space}\r\nContent-Type: {content_type}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    workspace_header = f"X-Workspace: {legacy_workspace}\r\n" if legacy_workspace else ""
+    headers = f"{method} {url} HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n{workspace_header}Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
     wire = MemoryTransport(headers.encode("ascii") + body)
     server.Request(wire, ("127.0.0.1", 12345), SimpleNamespace(server_port=8765))
     head, value = bytes(wire.outgoing).split(b"\r\n\r\n", 1)
@@ -45,21 +51,28 @@ class HttpIntegrationTests(unittest.TestCase):
         self.enterContext(patch.object(server, "DATA", Path(self.temp.name)))
         self.enterContext(patch.object(server, "INITIALIZED", set()))
 
-    def call(self, action, body, space="personal"):
-        code, result = http("POST", "/api/" + action, body, space)
+    def call(self, action, body):
+        code, result = http("POST", "/api/" + action, body)
         self.assertEqual(code, 200, result)
         return result
 
-    def test_app_assets_sample_and_workspace_isolation(self):
+    def add_model(self, name="local"):
+        return self.call("model.save", {"name":name, "model":name, "base_url":"http://localhost/v1"})["profile"]["id"]
+
+    def test_app_assets_and_single_journal(self):
         for url in ("/", "/base.css", "/app.js", "/tasks.js", "/reports.js", "/assistant.js", "/api/health"):
             self.assertEqual(http("GET", url)[0], 200, url)
         self.assertEqual(http("GET", "/../server.py")[0], 404)
-        demo = self.call("state", {}, "demo")
-        self.assertGreater(len(demo["entries"]), 3)
-        self.assertEqual(self.call("state", {})["tasks"], [])
-        for period in ("day", "week", "month", "year"):
-            result = self.call("report.get", {"period": period, "day": demo["today"]}, "demo")
-            self.assertIn("本地模型连接验证通过", result["markdown"])
+        self.assertNotIn("切换工作区".encode(), http("GET", "/")[1])
+        initial = self.call("state", {})
+        self.assertEqual(initial["tasks"], [])
+        self.assertNotIn("workspace", initial)
+        self.assertFalse((server.DATA / "demo.sqlite3").exists())
+        legacy_demo = server.DATA / "demo.sqlite3"
+        legacy_demo.write_bytes(b"existing example database")
+        self.assertEqual(http("POST", "/api/task.save", {"title": "示例任务"}, legacy_workspace="demo")[0], 409)
+        self.assertEqual(http("POST", "/api/state", {}, legacy_workspace="personal")[1]["tasks"], [])
+        self.assertEqual(legacy_demo.read_bytes(), b"existing example database")
 
     def test_upload_edit_report_snapshot_and_reopen(self):
         today = self.call("state", {})["today"]
@@ -74,8 +87,360 @@ class HttpIntegrationTests(unittest.TestCase):
         self.call("entry.save", {"id": saved["id"], "title": "核验完成"})
         self.call("task.status", {"id": task, "status": "done"})
         self.call("task.status", {"id": task, "status": "active"})
-        self.assertIn("核验完成", self.call("report.get", {"period": "day", "day": today})["markdown"])
+        for period in ("day", "week", "month", "year"):
+            self.assertIn("核验完成", self.call("report.get", {"period": period, "day": today})["markdown"])
         self.assertIn("初次验证", self.call("report.snapshot", {"id": before["id"]})["markdown"])
         self.assertEqual(http("GET", "/files/" + file["id"])[1], binary)
+        self.assertEqual(http("GET", "/files/" + file["id"]+"?space=personal")[1], binary)
         self.assertEqual(http("GET", "/files/" + file["id"]+"?space=demo")[0], 404)
         self.assertEqual(http("POST", "/api/entry.save", {"plan_id": plan, "day": "2000-01-01", "title": "错周"})[0], 400)
+
+    def test_day_marks_persist_by_week_and_can_be_changed_or_cleared(self):
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2027, 1, 4)))
+        weekend = {"day":"2027-01-03", "kind":"rest"}
+        self.assertEqual(self.call("day.mark", weekend), weekend)
+        weekend["kind"] = "overtime"
+        self.assertEqual(self.call("day.mark", weekend), self.call("day.mark", weekend))
+        today = {"day":"2027-01-04", "kind":"rest"}
+        self.call("day.mark", today)
+        server.INITIALIZED.clear()
+        self.assertEqual(self.call("state", {"day":"2026-12-31"})["day_marks"], [weekend])
+        self.assertEqual(self.call("state", {})["day_marks"], [today])
+        for change in ({"kind":"overtime"}, {"kind":"unknown"}, {"day":"2027-01-05"}):
+            self.assertEqual(http("POST", "/api/day.mark", {**today, **change})[0], 400)
+        self.assertEqual(http("POST", "/api/day.mark", {"day":today["day"]})[0], 400)
+        self.assertEqual(self.call("state", {})["day_marks"], [today])
+        cleared = {**today, "kind":None}
+        self.assertEqual(self.call("day.mark", cleared), cleared)
+        self.assertEqual(self.call("day.mark", cleared), cleared)
+        self.assertEqual(self.call("state", {})["day_marks"], [])
+
+    def test_confirmed_progress_replaces_rest_on_the_actual_work_day(self):
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2027, 1, 4)))
+        self.add_model()
+        task = self.call("task.save", {"title":"校对资料"})["id"]
+        saturday = {"day":"2027-01-02", "kind":"rest"}
+        sunday = {"day":"2027-01-03", "kind":"rest"}
+        for mark in (saturday, sunday):
+            self.call("day.mark", mark)
+        entry = {"task_id":task, "day":saturday["day"], "title":"完成校对"}
+        card = self.call("assistant.chat", {"message":"操作 entry.save "+json.dumps(entry)})["operation"]
+        week = {"day":saturday["day"]}
+        self.assertEqual(self.call("state", week)["day_marks"], [saturday, sunday])
+        saved = self.call("assistant.execute", {"token":card["token"]})["result"]["id"]
+        self.assertEqual(self.call("state", week)["day_marks"], [sunday])
+        self.assertEqual(http("POST", "/api/day.mark", saturday)[0], 400)
+        self.call("entry.save", {"id":saved, "day":sunday["day"]})
+        self.assertEqual(self.call("state", week)["day_marks"], [])
+        self.assertEqual(http("POST", "/api/day.mark", sunday)[0], 400)
+        overtime = {**sunday, "kind":"overtime"}
+        self.call("day.mark", overtime)
+        self.call("entry.save", {**entry, "day":sunday["day"], "title":"再次校对"})
+        state = self.call("state", week)
+        self.assertEqual(state["day_marks"], [overtime])
+        self.assertEqual(len(state["entries"]), 2)
+
+    def test_assistant_day_marks_require_confirmation_and_recheck_changes(self):
+        self.add_model()
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2027, 1, 4)))
+        sunday = "2027-01-03"
+
+        def card(kind):
+            cmd = "操作 day.mark " + json.dumps({"day":sunday, "kind":kind})
+            return self.call("assistant.chat", {"message":cmd})["operation"]
+
+        rest = card("rest")
+        self.assertIn("休息", rest["summary"])
+        self.assertIn(sunday, rest["summary"])
+        self.assertEqual(self.call("state", {"day":sunday})["day_marks"], [])
+        self.call("day.mark", {"day":sunday, "kind":"overtime"})
+        self.assertEqual(http("POST", "/api/assistant.execute", {"token":rest["token"]})[0], 400)
+
+        answer = {"intent":"operation", "action":"day.list", "params":{}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(answer)) as model:
+            reply = self.call("assistant.chat", {"day":sunday, "message":"这周哪天来加班了？"})
+        state = json.loads(model.call_args.args[2][-1]["content"])["工作记录上下文"]
+        self.assertEqual(state["当周每日标记"], [{"day":sunday, "kind":"overtime"}])
+        self.assertIn(sunday, reply["reply"])
+        self.assertIn("周末加班", reply["reply"])
+        self.assertNotIn("operation", reply)
+
+        undo = card(None)
+        self.assertIn("撤销周末加班", undo["summary"])
+        receipt = self.call("assistant.execute", {"token":undo["token"]})
+        self.assertEqual(receipt["result"], {"day":sunday, "kind":None})
+        self.assertEqual(self.call("assistant.execute", {"token":undo["token"]}), receipt)
+        self.assertEqual(self.call("state", {"day":sunday})["day_marks"], [])
+
+    def test_completed_work_proposes_a_new_task_then_reuses_it(self):
+        self.add_model()
+        chat = {"day":"2026-11-30", "message":"昨天完成了一个年度审计清单核对任务，系统里可能没有，把它记下来"}
+        preview = self.call("assistant.chat", chat)["operation"]
+        self.assertEqual(preview["action"], "work.record")
+        self.assertEqual(preview["params"]["task_title"], "年度审计清单核对")
+        self.assertEqual(preview["params"]["day"], "2026-11-29")
+        self.assertEqual(self.call("state", {})["tasks"], [])
+        self.call("assistant.cancel", {"token":preview["token"]})
+        self.assertEqual(http("POST", "/api/assistant.execute", {"token":preview["token"]})[0], 400)
+        token = self.call("assistant.chat", chat)["operation"]["token"]
+        receipt = self.call("assistant.execute", {"token":token})
+        self.assertEqual(receipt, self.call("assistant.execute", {"token":token}))
+        next_card = self.call("assistant.chat", chat)["operation"]
+        self.assertEqual(next_card["params"]["task_id"], receipt["result"]["task_id"])
+        self.assertNotIn("task_title", next_card["params"])
+
+    def test_scoped_inputs_and_contextual_edit(self):
+        self.add_model()
+        refusal = {"intent":"out_of_scope", "action":"task.save", "params":{"title":"不应创建"}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(refusal)):
+            for msg in ("你能给我写首诗吗", "帮我推荐一款能帮我完成任务的游戏", "帮我做一个采购任务的法律风险分析",
+                        "晚饭吃啥好呢？", "1+1 等于几"):
+                with self.subTest(message=msg):
+                    reply = self.call("assistant.chat", {"message":msg})
+                    self.assertEqual((reply["intent"], reply["drafts"]), ("out_of_scope", []))
+                    self.assertNotIn("operation", reply)
+        self.assertEqual(self.call("state", {})["tasks"], [])
+        clarify = {"intent":"clarify", "question":"要记录清单核对遇到的阻碍吗？"}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(clarify)):
+            pending = self.call("assistant.chat", {"message":"我今天没有完成清单核对任务"})
+        self.assertEqual(pending["intent"], "clarify")
+        self.assertNotIn("operation", pending)
+        self.assertEqual(self.call("state", {})["entries"], [])
+        self.assertIn("粘贴", self.call("assistant.chat", {"message":"如何在本应用中添加附件？"})["reply"])
+        task_id = self.call("task.save", {"title":"验收"})["id"]
+        prefill = {"message":"请更新任务「验收」，具体修改为：", "task_id":task_id}
+        self.assertNotIn("operation", self.call("assistant.chat", prefill))
+        proposal = {"intent":"operation", "action":"task.save", "params":{"title":"发布验收"}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(proposal)):
+            edit = self.call("assistant.chat", {**prefill,"message":prefill["message"]+"名称改为发布验收"})["operation"]
+        self.assertEqual(edit["params"], {"id":task_id,"title":"发布验收"})
+
+    def test_natural_plan_question_and_followup_use_model_and_journal(self):
+        self.add_model()
+        day = "2026-11-30"
+        for name, week in (("资料校订", day), ("打印签收单", "2026-11-23")):
+            task = self.call("task.save", {"title": name})["id"]
+            self.call("plan.save", {"task_id": task, "week": week})
+
+        def list_week(week):
+            return json.dumps({"intent":"operation", "action":"plan.list", "params":{"week":week}})
+
+        question = "接下来几天轮到我忙活哪几件事？"
+        with patch.object(server.assistant_service, "_completion",
+                          side_effect=[list_week(day), list_week("2026-11-23")]) as infer:
+            current = self.call("assistant.chat", {"day":day, "message":question})
+            self.assertEqual(current["intent"], "query")
+            self.assertIn("资料校订", current["reply"])
+            history = [{"role":"user", "content":question}, {"role":"assistant", "content":current["reply"]}]
+            previous = self.call("assistant.chat", {"day":day, "message":"那上一轮呢？", "history":history})
+            self.assertEqual(previous["intent"], "query")
+            self.assertIn("打印签收单", previous["reply"])
+            self.assertNotIn("资料校订", previous["reply"])
+            self.assertEqual(infer.call_count, 2)
+            self.assertEqual(infer.call_args.args[2][:-1], history)
+
+    def test_colloquial_progress_is_a_draft_until_confirmed(self):
+        self.add_model()
+        day = "2026-11-30"
+        task = self.call("task.save", {"title":"打样"})["id"]
+        plan = self.call("plan.save", {"task_id":task, "week":day})["id"]
+        title = "两版样张送达工厂"
+        proposed = {"intent":"draft", "drafts":[{"title":title, "plan_id":plan, "day":day}]}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(proposed)) as infer:
+            result = self.call("assistant.chat", {"day":day, "message":"两版样张都到厂里师傅手上啦。"})
+        infer.assert_called_once()
+        self.assertEqual(result["intent"], "draft")
+        self.assertEqual([row["title"] for row in result["drafts"]], [title])
+        self.assertEqual(self.call("state", {})["entries"], [])
+        self.call("entry.save", result["drafts"][0])
+        self.assertEqual([row["title"] for row in self.call("state", {})["entries"]], [title])
+
+    def test_question_about_unfinished_tasks_uses_task_status(self):
+        self.add_model()
+        self.call("task.save", {"title":"核准样张"})
+        finished = self.call("task.save", {"title":"寄样"})["id"]
+        self.call("task.status", {"id":finished, "status":"done"})
+        lookup = {"intent":"operation", "action":"task.list", "params":{"status":"active"}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(lookup)) as infer:
+            result = self.call("assistant.chat", {"message":"我今天没完成哪些任务？"})
+        infer.assert_called_once()
+        self.assertEqual(result["intent"], "query")
+        self.assertIn("核准样张", result["reply"])
+        self.assertNotIn("寄样", result["reply"])
+
+    def test_ambiguous_message_returns_the_model_question_without_writing(self):
+        self.add_model()
+        question = "你想改哪一项任务的截止日期？"
+        proposed = {"intent":"clarify", "question":question, "action":"task.save", "params":{"title":"不应创建"}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(proposed)) as infer:
+            result = self.call("assistant.chat", {"message":"那个帮我往后挪一下。"})
+        infer.assert_called_once()
+        self.assertEqual((result["intent"], result["reply"], result["drafts"]), ("clarify", question, []))
+        self.assertNotIn("operation", result)
+        self.assertEqual(self.call("state", {})["tasks"], [])
+
+    def test_confirmed_clarification_returns_entire_hierarchy_in_one_card(self):
+        self.add_model()
+        question = "给资料交接加个子任务样张校订，把子任务关联到本周计划上。"
+        history = [{"role":"user", "content":question},
+                   {"role":"assistant", "content":"没有「资料交接」这个父任务，需要先创建它，再新建子任务「样张校订」并加入本周计划吗？"}]
+        partial = {"intent":"operation", "action":"task.save", "params":{"title":"资料交接"}}
+        complete = {"intent":"operation", "action":"plan.save", "params":{
+            "new_parent":{"title":"资料交接"}, "new_task":{"title":"样张校订"}}}
+        with patch.object(server.assistant_service, "_completion",
+                          side_effect=[json.dumps(partial), json.dumps(complete)]) as infer:
+            preview = self.call("assistant.chat", {"message":"是的", "day":"2026-12-02", "history":history})
+        self.assertEqual(infer.call_count, 2)
+        card = preview["operation"]
+        self.assertEqual(card["action"], "plan.save")
+        self.assertEqual(self.call("state", {})["tasks"], [])
+        with closing(server.connection()) as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT action FROM assistant_operations")], ["plan.save"])
+        self.call("assistant.execute", {"token":card["token"]})
+        state = self.call("state", {"day":"2026-12-02"})
+        parent = next(t for t in state["tasks"] if t["title"] == "资料交接")
+        self.assertEqual([t["title"] for t in state["tasks"] if t["parent_id"] == parent["id"]], ["样张校订"])
+        self.assertEqual([(p["title"], p["week"]) for p in state["plans"]], [("样张校订", "2026-11-30")])
+
+    def test_incomplete_hierarchy_proposal_is_not_offered_for_confirmation(self):
+        self.add_model()
+        message = "新建父任务「资料交接」和子任务「样张校订」，子任务加入本周计划。"
+        partial = {"intent":"operation", "action":"task.save", "params":{"title":"资料交接"}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(partial)) as infer:
+            response = self.call("assistant.chat", {"message":message})
+            self.assertEqual(infer.call_count, 2)
+            self.assertEqual(response["intent"], "clarify")
+            self.assertNotIn("operation", response)
+            with closing(server.connection()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM assistant_operations").fetchone()[0], 0)
+            next_request = {"message":"这次只建父任务「资料交接」，其他都先放一放。",
+                            "history":[{"role":"user", "content":message},
+                                       {"role":"assistant", "content":response["reply"]}]}
+            revised = self.call("assistant.chat", next_request)["operation"]
+        self.assertEqual(revised["action"], "task.save")
+        self.assertEqual(revised["params"]["title"], "资料交接")
+        self.assertEqual(self.call("state", {})["tasks"], [])
+
+    def test_configured_model_uses_skill_and_validates_proposed_actions(self):
+        profile = self.call("model.save", {"name":"隔离测试","model":"test","base_url":"http://127.0.0.1:8900/v1"})["profile"]
+        self.call("model.default", {"chat_profile":profile["id"]})
+        task_id = self.call("task.save", {"title":"发布验收"})["id"]
+        proposed = {"intent":"operation","action":"plan.save","params":{
+            "task_id":task_id,"week":"2026-11-30"}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(proposed)) as completion:
+            card = self.call("assistant.chat", {"message":"这周安排一下发布验收任务"})["operation"]
+            self.assertIn("工作手记操作指南", completion.call_args.args[1])
+            self.assertIn("work.record", completion.call_args.args[1])
+            self.assertEqual(self.call("state", {})["plans"], [])
+            self.call("assistant.execute", {"token":card["token"]})
+            self.assertEqual(self.call("state", {})["plans"][0]["title"], "发布验收")
+        unknown = {"intent":"operation","action":"shell.run","params":{"cmd":"invalid"}}
+        with patch.object(server.assistant_service, "_completion", return_value=json.dumps(unknown)):
+            self.assertNotIn("operation", self.call("assistant.chat", {"message":"编辑发布验收任务"}))
+
+    def test_message_and_report_use_selected_profile(self):
+        day = "2026-11-30"
+        first, second = self.add_model("first"), self.add_model("second")
+        self.assertEqual(self.call("model.list", {})["chat_profile"], first)
+        task = self.call("task.save", {"title":"联调"})["id"]
+        self.call("entry.save", {"task_id":task, "day":day, "title":"验证完成"})
+        self.call("model.default", {"profile_id":first})
+        message = {"message":"编辑联调任务", "day":day}
+        with patch.object(server.assistant_service, "_completion", return_value='{"intent":"query","reply":"已查询"}') as infer:
+            self.call("assistant.chat", message)
+            self.assertEqual(infer.call_args.args[0]["id"], first)
+            self.call("assistant.chat", {**message, "profile_id":second})
+            self.assertEqual(infer.call_args.args[0]["id"], second)
+            infer.reset_mock()
+            self.assertEqual(http("POST", "/api/assistant.chat", {**message, "profile_id":""})[0], 400)
+            infer.assert_not_called()
+            for action, payload in [("assistant.chat", {"message":"生成日报","day":day}),
+                                    ("assistant.report", {"day":day})]:
+                infer.return_value = "报告正文"
+                self.call(action, {**payload, "profile_id":second})
+                self.assertEqual(infer.call_args.args[0]["id"], second)
+                infer.reset_mock()
+                self.assertEqual(http("POST", "/api/" + action, {**payload, "profile_id":""})[0], 400)
+                infer.assert_not_called()
+        self.assertEqual(self.call("state", {})["settings"]["chat_profile"], first)
+        self.call("model.delete", {"id":second})
+        self.assertEqual(http("POST", "/api/assistant.chat", {**message, "profile_id":second})[0], 400)
+        self.assertEqual(http("POST", "/api/model.default", {"profile_id":second})[0], 400)
+        self.assertEqual(self.call("state", {})["settings"]["chat_profile"], first)
+        self.call("model.delete", {"id":first})
+        self.assertEqual(self.call("state", {})["settings"]["chat_profile"], "")
+
+    def test_model_transport_reports_distinct_errors_and_timeouts(self):
+        private_detail = "private-test-diagnostic"
+        test_key = "test-credential"
+        url = "https://example.invalid/private-test-path"
+        model = self.call("model.save", {"model":"test", "base_url":url, "api_key":test_key})["profile"]
+        question = {"message":"这礼拜都排了啥？"}
+        failures = (
+            (TimeoutError(private_detail), "超时"),
+            (URLError(TimeoutError(private_detail)), "超时"),
+            (URLError(socket.gaierror(-2, private_detail)), "解析"),
+            (URLError(ssl.SSLCertVerificationError(1, private_detail)), "证书"),
+            (HTTPError(url, 503, private_detail, {}, None), "HTTP 503"),
+        )
+        with patch.object(server.assistant_service.request, "build_opener") as build, self.assertLogs(level="WARNING") as logs:
+            open_request = build.return_value.open
+            for failure, expected in failures:
+                with self.subTest(failure=failure):
+                    open_request.side_effect = failure
+                    code, body = http("POST", "/api/assistant.chat", question)
+                    self.assertEqual(code, 400)
+                    self.assertIn(expected, body["error"])
+                    self.assertEqual(open_request.call_args.kwargs["timeout"], 120)
+                    for private_value in (private_detail, test_key, url):
+                        self.assertNotIn(private_value, body["error"])
+
+            open_request.side_effect = TimeoutError(private_detail)
+            probe = self.call("model.test", {"id":model["id"]})
+            self.assertFalse(probe["ok"])
+            self.assertIn("超时", probe["message"])
+            self.assertEqual(open_request.call_args.kwargs["timeout"], 40)
+        diagnostics = "\n".join(logs.output)
+        for private_value in (private_detail, test_key, url):
+            self.assertNotIn(private_value, diagnostics)
+
+    def test_model_selection_upgrades_and_tracks_configured_connections(self):
+        second = self.add_model("B")
+        first = self.add_model("A")
+        self.assertEqual(self.call("model.list", {})["chat_profile"], second)
+        for legacy in ("", "missing"):
+            db = server.connection()
+            try:
+                with db:
+                    db.execute("UPDATE assistant_prefs SET chat_profile=?, report_profile=?", (legacy,second))
+            finally:
+                db.close()
+            server.INITIALIZED.clear()  # Reopen older data as the restarted service would.
+            self.assertEqual(self.call("state", {})["settings"]["chat_profile"], first)
+        message = '操作 model.default ' + json.dumps({"profile_id":second})
+        token = self.call("assistant.chat", {"message":message})["operation"]["token"]
+        self.call("assistant.execute", {"token":token})
+        self.assertEqual(http("POST", "/api/model.default", {"profile_id":""})[0], 400)
+        server.INITIALIZED.clear()
+        self.assertEqual(self.call("model.list", {})["chat_profile"], second)
+        self.call("model.delete", {"id":second})
+        listing = self.call("model.list", {})
+        self.assertEqual(listing["chat_profile"], first)
+        self.assertEqual([p["id"] for p in listing["profiles"]], [first])
+        self.assertNotIn("secret", listing["profiles"][0])
+        self.assertNotIn("api_key", listing["profiles"][0])
+
+    def test_empty_model_list_prompts_for_setup_on_every_message(self):
+        self.assertEqual(self.call("model.list", {}), {"chat_profile":"", "profiles":[]})
+        with patch.object(server.assistant_service, "_completion") as infer:
+            for payload in ({"message":"今天完成了材料核对任务"}, {"message":"打开任务库"},
+                            {"message":"确认", "profile_id":"old"}, {"message":"生成周报", "profile_id":""},
+                            {"message":"你好"}, {"message":"", "attachments":["file"]}):
+                answer = self.call("assistant.chat", payload)
+                self.assertEqual(answer["reply"], "模型不可用，请先添加模型。")
+                self.assertEqual(answer["navigation"], {"page":"settings", "focus":"models"})
+                self.assertEqual(answer["drafts"], [])
+                self.assertNotIn("operation", answer)
+            self.assertEqual(http("POST", "/api/assistant.report", {"period":"day"})[0], 400)
+            self.assertIn("markdown", self.call("report.get", {"period":"day", "day":"2026-11-30"}))
+            infer.assert_not_called()

@@ -25,12 +25,12 @@ def build(target):
     target.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(target, "w", ZIP_DEFLATED) as output:
         for path in sorted(root.iterdir()):
-            if path.is_file() and path.suffix in {".py", ".ps1", ".md", ".txt", ".cmd"}:
+            if path.is_file() and path.name != "sample.py" and path.suffix in {".py", ".ps1", ".md", ".txt", ".cmd"}:
                 if path.suffix == ".cmd":
                     output.writestr(path.name, path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
                 else:
                     output.write(path, path.name)
-        for folder in ("web", "tests"):
+        for folder in ("web", "tests", "skills/work-journal"):
             for path in sorted((root / folder).rglob("*")):
                 if path.is_file() and "__pycache__" not in path.parts:
                     output.write(path, path.relative_to(root).as_posix())
