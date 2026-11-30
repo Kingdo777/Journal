@@ -139,11 +139,12 @@ function timelineNode(ctx,task,byTask,item,dateLabel) {
   }
   const nodeClass=event?' tw-state-node':entry.is_key?' tw-key-node':' tw-ordinary-node';
   const tag=entry?.is_key?'<span class="entry-key-tag">关键进展</span>':'';
-  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail" data-key="'+esc((entry||event).id)+'"><summary><span><strong>'+tag+esc(title)+'</strong>'+(statusChange?'<small>'+esc(statusChange)+'</small>':'')+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
+  const open=entry && !entry.is_key?' open':'';
+  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail"'+open+' data-key="'+esc((entry||event).id)+'"><summary><span><strong>'+tag+esc(title)+'</strong>'+(statusChange?'<small>'+esc(statusChange)+'</small>':'')+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
 }
 
 let previousTask;
-let keyOnly=true;
+let keyOnly=false;
 
 function eventFeed(ctx, task, ids, dayFilter='') {
   const {tasks,plans,entries,events}=data(ctx);
@@ -175,7 +176,7 @@ function eventFeed(ctx, task, ids, dayFilter='') {
 export function renderTask(ctx) {
   const {tasks}=data(ctx), task=tasks.find(t=>t.id===taskId(ctx));
   if(!task)return '<section class="tw-page">'+blank('找不到这项任务','请返回任务库选择任务。',button('goto-tasks','返回任务库','archive'))+'</section>';
-  if(previousTask!==task.id){keyOnly=true;previousTask=task.id;}
+  if(previousTask!==task.id){keyOnly=false;previousTask=task.id;}
   const children=descendants(tasks,task.id); children.delete(task.id);
   const tree='<aside class="tw-tree"><div class="tw-tree-head">'+itemButton('goto-tasks','任务库','')+button('new-task','新建任务','plus')+'</div><div class="tw-tree-body">'+taskOrder(tasks).map(({task:t,depth})=>'<button class="tw-tree-row'+(t.id===task.id?' tw-current':'')+'" data-tw="goto-task" data-id="'+esc(t.id)+'" style="--level:'+Math.min(4,depth)+'" title="'+esc(taskPath(tasks,t.id))+'">'+icon(depth?'branch':'archive')+'<span>'+esc(t.title)+'</span></button>').join('')+'</div></aside>';
   return '<section class="tw-page tw-workbench">'+tree+'<div class="tw-task-canvas"><nav class="tw-crumb">'+itemButton('goto-tasks','任务库','')+icon('arrow')+'任务详情</nav><div class="tw-page-head"><div><div class="tw-title-line"><h1>'+esc(task.title)+'</h1>'+statusSelect(task,'task-status',task.id)+'</div><div class="tw-detail-meta">'+sections([KINDS[task.kind],...(task.due?['截止 '+task.due]:[]),...(task.parent_id?['上级 · '+taskPath(tasks,task.parent_id)]:[]),...(task.kind==='recurring'&&task.repeat_days?['每 '+task.repeat_days+' 天一次']:[])])+'</div></div><div class="tw-actions">'+button('ai','AI 记录','ai',false,'data-id="'+esc(task.id)+'"')+button('new-entry','添加进展','plus',true,'data-id="'+esc(task.id)+'"')+'</div></div>'+
