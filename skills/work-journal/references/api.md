@@ -25,6 +25,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | `day.mark` | `day, kind` | 返回 `{day,kind}`。`rest` 表示当天休息且无已确认进展，`overtime` 表示周六或周日加班，`null` 撤销当天的标记。可标记今天及过去的日期。后续补录或移动进展到休息日时，系统会同时清除该日的休息标记。 |
 | `task.save` | 新建至少 `title`。编辑提供 `id`。可用 `kind, parent_id, status, due, auto_plan, anchor, repeat_days, expected_updated_at`。 | `id, updated_at`。用 `parent_id:null` 设为独立任务。周期自动排期需要起始日和正整数天数。 |
 | `task.status` | `id, status`，可传 `expected_updated_at` | `id, updated_at`。可将已结束任务重开为 `active`。 |
+| `task.pin` | `id, pinned`，可传 `expected_updated_at` | 返回 `id, pinned, updated_at`。`pinned` 是布尔值，在 `state.tasks` 中可读取，默认为 `false`。 |
 | `plan.save` | `task_id` 与 `new_task` 二选一。`new_task` 填新任务字段，如 `{"title":"核对报表"}`。可传 `week`（当前查看周内的日期，默认本周）。 | 将进行中的任务或子任务加入该周，已选入的任务返回相同计划标识。提供 `new_task` 时在一次提交中新建任务并加入周计划。返回 `id, task_id, updated_at`。 |
 | `entry.save` | 新建用 `day, title` 和 `task_id` 或 `plan_id`。可选 `detail, attachments, source, client_token, is_key`。`is_key` 为布尔值，标记这条进展是否是关键节点。新建默认 false，编辑时省略则沿用原标记。编辑传 `id` 和变动字段，可传 `expected_updated_at`。 | `id, updated_at`。传 `task_id` 时复用或加入工作日期所在周的计划；传 `plan_id` 时须和进展日在同一周。新建重试使用原 `client_token`（1 至 256 字符）。编辑省略 `attachments` 会保留原附件。显式传入列表会替换整组。 |
 
@@ -65,12 +66,12 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | 助手动作 | 接受的参数与用途 |
 | --- | --- |
 | `work.record` | 传 `title`（实际进展）及 `task_id`（已有）或 `task_title`（新建）之一。可传 `day, detail, plan_id, task_kind, complete_task, attachments, is_key`。新任务默认短期，`task_kind` 只用于新任务。按工作日期复用该任务当周的计划记录，未选入时在确认卡列出加入周计划。附件取自本次上传。用户明确完成短期或长期任务本身时可设 `complete_task:true`。确认后在一次事务中保存并返回 `task_id, plan_id, entry_id`。 |
-| `task.list` | 可按 `id, query, parent_id, status, kind` 查询。 |
+| `task.list` | 可按 `id, query, parent_id, status, kind, pinned` 查询。 |
 | `plan.list` | 可按 `id, query, task_id, week, status` 查询。按列表查询时默认本周。 |
 | `entry.list` | 可按 `id, query, task_id, plan_id, day, is_key` 查询。`query` 匹配标题或正文。默认覆盖所有工作日期。 |
 | `day.list` | 用 `day` 查询某天的标记，或用 `week` 查询指定工作周的标记。默认查询当前对话日期所在周。 |
 | `day.mark` | 用 `day, kind` 预览设置、切换或撤销日期标记。确认后保存，参数与同名 HTTP 动作一致。 |
-| `task.save, task.status` | 使用前面列出的业务字段。服务端记录卡片生成时的对象状态，不需要模型传 `expected_updated_at`。 |
+| `task.save, task.status, task.pin` | 使用前面列出的业务字段。服务端记录卡片生成时的对象状态，不需要模型传 `expected_updated_at`。 |
 | `plan.save` | 已有任务用 `task_id`。新建任务用 `new_task`，在已有父任务下创建时填 `new_task.parent_id`。同时新建父、子任务并将子任务加入周计划时，传 `new_parent`、`new_task` 和所选周的 `week`。例如 `{"new_parent":{"title":"月末结账"},"new_task":{"title":"复核发票"},"week":"2026-11-30"}`。确认这张卡后，服务在一次事务中完成三步；结果中 `parent_id` 为父任务、`task_id` 为子任务、`id` 为周计划记录。 |
 | `entry.save` | 可用 `id, task_id, plan_id, day, title, detail, is_key`，新进展必须关联周计划任务，并提供工作日与标题。服务端从聊天请求附加已上传文件引用，修订时将其与原附件去重合并。 |
 | `report.get, report.list, report.snapshot` | 指定报告周期和日期，或提供已归档快照的 ID。 |

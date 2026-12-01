@@ -10,13 +10,14 @@ import reports
 ACTIONS = {
     "work.record": ("task_id", "task_title", "task_kind", "plan_id", "day", "title", "detail",
                     "attachments", "complete_task", "is_key"),
-    "task.list": ("id", "query", "parent_id", "status", "kind"),
+    "task.list": ("id", "query", "parent_id", "status", "kind", "pinned"),
     "plan.list": ("id", "query", "task_id", "week", "status"),
     "entry.list": ("id", "query", "task_id", "plan_id", "day", "is_key"),
     "day.list": ("day", "week"),
     "day.mark": ("day", "kind"),
     "task.save": ("id", "title", "kind", "parent_id", "status", "due", "anchor", "repeat_days", "auto_plan"),
     "task.status": ("id", "status"),
+    "task.pin": ("id", "pinned"),
     "plan.save": ("task_id", "new_task", "new_parent", "week"),
     "entry.save": ("id", "plan_id", "task_id", "day", "title", "detail", "attachments", "is_key"),
     "report.get": ("period", "day"),
@@ -41,7 +42,7 @@ ACTIONS = {
 
 WRITE_TITLES = {
     "work.record": "记录工作进展",
-    "task.save": "保存任务", "task.status": "更新任务状态",
+    "task.save": "保存任务", "task.status": "更新任务状态", "task.pin": "设置任务置顶",
     "plan.save": "加入周计划", "entry.save": "保存进展",
     "day.mark": "更新每日标记",
     "report.archive": "归档报告快照", "model.default": "切换助手模型", "model.prefs": "保存写作偏好",
@@ -58,7 +59,7 @@ LABELS = {
     "repeat_days": "间隔天数", "anchor": "首次执行日期", "auto_plan": "自动排期",
     "preferences": "写作偏好", "profile_id": "助手模型",
     "name": "连接名称", "provider": "服务类型", "base_url": "接口地址", "model": "模型 ID",
-    "is_key": "进展标记",
+    "is_key": "进展标记", "pinned": "置顶",
 }
 STATUS = {"active": "进行中", "paused": "挂起", "dropped": "放弃", "done": "完成"}
 KIND = {"short": "短期", "long": "长期", "ongoing": "常设", "recurring": "周期"}
@@ -98,7 +99,7 @@ def _params(action, supplied):
                 p[field] = _params("task.save", value)
         elif field in ("attachments", "projects"):
             valid = isinstance(value, list)
-        elif field in ("auto_plan", "complete_task", "enabled", "is_key"):
+        elif field in ("auto_plan", "complete_task", "enabled", "is_key", "pinned"):
             valid = isinstance(value, bool)
         elif field == "repeat_days":
             valid = value is None or type(value) is int
@@ -156,7 +157,7 @@ def _journal_list(db, action, p):
         p[plan_filter] = canonical_plan_id(db, p[plan_filter], state["plans"])
     selected = []
     for row in state[TABLES[group]]:
-        if any(row.get(key) != p[key] for key in ("id", "parent_id", "status", "kind", "plan_id", "day", "is_key") if key in p):
+        if any(row.get(key) != p[key] for key in ("id", "parent_id", "status", "kind", "plan_id", "day", "is_key", "pinned") if key in p):
             continue
         if group == "plan" and ("week" in p or "id" not in p) and row["week"] != domain._monday(target).isoformat():
             continue
@@ -179,6 +180,8 @@ def _journal_list(db, action, p):
             if task["parent_id"]:
                 line = tasks[task["parent_id"]]["title"] + " / " + line
             line += " · " + STATUS[row["status"]]
+            if group == "task" and task["pinned"]:
+                line += " · 已置顶"
             if row["due"]:
                 line += " · 截止 " + row["due"]
         selected.append(f"- {line}\n  ID：{row['id']}")
@@ -505,6 +508,11 @@ def _execute(db, token):
     if action == "entry.save" and "id" in preview_refs:
         # Pre-migration entry snapshots predate the default-false milestone column.
         preview_refs["id"].setdefault("is_key", 0)
+    # Older pending confirmations captured task rows before pinning was available.
+    for key, current in refs.items():
+        previous = preview_refs.get(key)
+        if isinstance(previous, dict) and isinstance(current, dict) and "pinned" in current:
+            previous.setdefault("pinned", 0)
     if refs != preview_refs:
         raise ValueError("关联记录或设置已变化，请重新生成操作预览")
     if action == "collector.save" and sorted(set(map(collector.project_path, p["projects"]))) != p["projects"]:

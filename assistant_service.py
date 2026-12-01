@@ -408,7 +408,7 @@ def _slim(rows, fields):
 
 def _model_message(profile, message, ctx, prefs, history, capture=False, interactive=False, repair_child_plan=False):
     state = {"工作日期": ctx["day"], "当前任务": ctx.get("task_id", ""),
-             "任务": _slim(ctx["tasks"], ("id", "title", "kind", "status", "parent_id", "due")),
+             "任务": _slim(ctx["tasks"], ("id", "title", "kind", "status", "parent_id", "due", "pinned")),
              "当周计划": _slim(ctx["plans"], ("id", "task_id", "week")),
              "查询区间": ctx.get("span", ctx["day"]),
              "区间内已确认进展": _slim(ctx["entries"], ("id", "plan_id", "title", "day", "detail", "is_key")),
@@ -604,7 +604,7 @@ def _route_result(db, route, ctx, data, mode):
         params.setdefault("week", ctx["day"])
     if ctx["task_id"]:
         scope = {t["id"] for t in ctx["tasks"]}
-        target = params.get("id") if action in ("task.status", "task.save") else params.get("task_id")
+        target = params.get("id") if action in ("task.status", "task.save", "task.pin") else params.get("task_id")
         if target and (not isinstance(target, str) or target not in scope):
             return _response(mode, "clarify", "目标任务与当前选中的任务不一致，请重新选择。")
         if action == "plan.save":

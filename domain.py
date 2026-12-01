@@ -21,7 +21,8 @@ def _init_schema(db):
             id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL,
             status TEXT NOT NULL, parent_id TEXT REFERENCES tasks(id), due TEXT,
             repeat_days INTEGER, anchor TEXT, auto_plan INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)))""",
         """CREATE TABLE IF NOT EXISTS plans (
             id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
             week TEXT NOT NULL, title TEXT NOT NULL, due TEXT, status TEXT NOT NULL,
@@ -57,6 +58,8 @@ def _init_schema(db):
     ]
     for sql in statements:
         db.execute(sql)
+    if "pinned" not in {column[1] for column in db.execute("PRAGMA table_info(tasks)")}:
+        db.execute("ALTER TABLE tasks ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")
     if "is_key" not in {column[1] for column in db.execute("PRAGMA table_info(entries)")}:
         db.execute("ALTER TABLE entries ADD COLUMN is_key INTEGER NOT NULL DEFAULT 0 CHECK(is_key IN (0,1))")
 
@@ -216,6 +219,19 @@ def _save_task(db, data, status_only=False):
                    (_id(), task_id, _iso(_today()), old.get("status", ""), new["status"], stamp))
     _switch_schedule(db, old, new)
     return {"id": task_id, "updated_at": stamp}
+
+
+def _pin_task(db, data):
+    pinned = data.get("pinned")
+    if not isinstance(pinned, bool):
+        raise ValueError("置顶须为布尔值")
+    task = _one(db, "tasks", data.get("id"), "任务")
+    _check_version(task, data)
+    stamp = task["updated_at"]
+    if bool(task["pinned"]) != pinned:
+        stamp = _now(stamp)
+        db.execute("UPDATE tasks SET pinned=?, updated_at=? WHERE id=?", (pinned, stamp, task["id"]))
+    return {"id": task["id"], "pinned": pinned, "updated_at": stamp}
 
 
 def _plan_id(monday, lineage):
@@ -483,6 +499,7 @@ def _state(db, day):
     tasks = [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY created_at")]
     for task in tasks:
         task["auto_plan"] = bool(task["auto_plan"])
+        task["pinned"] = bool(task["pinned"])
     rows = [dict(row) for row in db.execute("SELECT * FROM plans ORDER BY week,rowid")]
     rows.extend(_projection(db, _iso(_monday(day))).values())
     plans, aliases = _membership_views(rows, {task["id"]: task for task in tasks})
@@ -501,6 +518,8 @@ def _command(db, action, payload):
     _sync(db)
     if action in ("task.save", "task.status"):
         return _save_task(db, payload, status_only=action == "task.status")
+    if action == "task.pin":
+        return _pin_task(db, payload)
     if action == "plan.save":
         return _save_plan(db, payload)
     if action == "plan.status":

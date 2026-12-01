@@ -47,6 +47,47 @@ class WorklogTests(unittest.TestCase):
     def plan(self, task):
         return self.command("plan.save", task_id=task, week=self.day.isoformat())["id"]
 
+    def test_task_pin_preserves_hierarchy_versions_and_progress(self):
+        parent = self.task()
+        child = self.task("验收", parent_id=parent)
+        before = self.state()
+        old = next(t for t in before["tasks"] if t["id"] == child)
+        self.assertIs(old["pinned"], False)
+        pinned = self.command("task.pin", id=child, pinned=True, expected_updated_at=old["updated_at"])
+        self.assertNotEqual(pinned["updated_at"], old["updated_at"])
+        self.assertEqual(self.command("task.pin", id=child, pinned=True), pinned)
+        with self.assertRaisesRegex(ValueError, "已被更新"):
+            self.command("task.pin", id=child, pinned=False, expected_updated_at=old["updated_at"])
+        for value in ("false", 1, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.command("task.pin", id=child, pinned=value)
+        self.command("task.save", id=child, title="已核对", expected_updated_at=pinned["updated_at"])
+        state = self.state()
+        edited = next(t for t in state["tasks"] if t["id"] == child)
+        self.assertIs(edited["pinned"], True)
+        self.assertEqual(edited["parent_id"], parent)
+        self.assertIs(next(t for t in state["tasks"] if t["id"] == parent)["pinned"], False)
+        for key in ("events", "entries", "plans"):
+            self.assertEqual(state[key], before[key])
+        self.command("task.pin", id=child, pinned=False, expected_updated_at=edited["updated_at"])
+        self.assertFalse(any(t["pinned"] for t in self.state()["tasks"]))
+
+    def test_task_pin_migrates_existing_tasks_once(self):
+        self.db.execute("DROP TABLE tasks")
+        self.db.execute("""CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+            parent_id TEXT REFERENCES tasks(id), due TEXT, repeat_days INTEGER, anchor TEXT,
+            auto_plan INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        stamp = "2026-11-30T00:00:00+00:00"
+        self.db.execute("""INSERT INTO tasks(id,title,kind,status,created_at,updated_at)
+            VALUES ('old','联调','short','active',?,?)""", (stamp, stamp))
+        domain.init(self.db)
+        old, = self.state()["tasks"]
+        self.assertEqual((old["title"], old["updated_at"], old["pinned"]), ("联调", stamp, False))
+        self.command("task.pin", id="old", pinned=True)
+        domain.init(self.db)
+        self.assertIs(self.state()["tasks"][0]["pinned"], True)
+
     def test_work_dates_reject_out_of_range_inputs(self):
         task = self.task()
         for day in ("2024-12-31", "2037-01-01"):

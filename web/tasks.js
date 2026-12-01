@@ -7,6 +7,7 @@ const STATUS = {active: '进行中', paused: '挂起', dropped: '放弃', done: 
 const KINDS = {short: '短期任务', long: '长期任务', ongoing: '常设任务', recurring: '周期任务'};
 const ICON_PATH = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  pin: '<path d="m16 3 5 5-3 1-4 4v3l-2 2-6-6 2-2h3l4-4zM9 15l-6 6"/>',
   archive: '<path d="M3 7h7l2 2h9v10H3zM3 7V5h7l2 2"/>',
   arrow: '<path d="m9 6 6 6-6 6"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
@@ -78,7 +79,10 @@ function descendants(tasks, id) {
   }
   return result;
 }
-function taskOrder(tasks, compare=(a,b)=>b.created_at.localeCompare(a.created_at)) {
+function libraryOrder(a,b) {
+  return Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || b.created_at.localeCompare(a.created_at);
+}
+function taskOrder(tasks, compare=libraryOrder) {
   const rows=[], seen=new Set(), ordered=tasks.slice().sort(compare);
   const ids=new Set(tasks.map(task=>task.id)), children=new Map();
   for(const task of ordered) {
@@ -103,7 +107,7 @@ function taskChoices(tasks,selected,include=()=>true) {
 
 const expandedTasks=new Set();
 
-function taskListHTML(ordered,included,filtered) {
+function taskListHTML(ordered,included,collapsedMatches,pendingPins) {
   if(!included.size)return '<p class="tw-empty-filter">没有匹配的任务</p>';
   const roots=[], levels=[roots];
   for(const row of ordered){
@@ -119,13 +123,15 @@ function taskListHTML(ordered,included,filtered) {
     const {task,path,depth}=row;
     const meta=[KINDS[task.kind],task.due?'截止 '+task.due:''].filter(Boolean).join(' · ');
     const id=esc(task.id), title=esc(task.title);
-    const expanded=filtered || expandedTasks.has(task.id);
+    const expanded=collapsedMatches ? !collapsedMatches.has(task.id) : expandedTasks.has(task.id);
     const groupId='tw-children-'+id;
     const toggle=children.length?'<button type="button" class="tw-tree-toggle" data-branch="'+id+'" aria-controls="'+groupId+'" aria-expanded="'+expanded+'" aria-label="'+(expanded?'收起':'展开')+'「'+title+'」的子任务">'+icon('arrow')+'</button>':'';
     const select='<button type="button" class="tw-tree-row" data-id="'+id+'" title="'+esc(path)+'">'+
       icon(depth?'branch':'archive')+'<span class="tw-row-copy"><strong>'+title+'</strong><small>'+esc(meta)+'</small></span>'+statusBadge(task.status)+'</button>';
+    const pinLabel=(task.pinned?'取消置顶':'置顶')+'「'+title+'」';
+    const pin='<button type="button" class="tw-pin-toggle" data-pin="'+id+'" aria-pressed="'+Boolean(task.pinned)+'" title="'+pinLabel+'" aria-label="'+pinLabel+'"'+(pendingPins.has(task.id)?' disabled':'')+'>'+icon('pin')+'</button>';
     const group=children.length?'<div class="tw-tree-children" id="'+groupId+'"'+(expanded?'':' hidden')+'>'+children.map(child=>branch(child,level+1)).join('')+'</div>':'';
-    return '<div class="tw-branch"><div class="tw-branch-head" style="--level:'+Math.min(4,level)+'">'+toggle+select+'</div>'+group+'</div>';
+    return '<div class="tw-branch"><div class="tw-branch-head" style="--level:'+Math.min(4,level)+'">'+toggle+select+pin+'</div>'+group+'</div>';
   }
   return roots.map(root=>branch(root,0)).join('');
 }
@@ -445,13 +451,14 @@ export function bindTasks(ctx) {
 }
 
 function bindLibrary(ctx,page) {
-  const ordered=taskOrder(ctx.state.tasks);
+  let ordered=taskOrder(ctx.state.tasks);
+  const collapsedMatches=new Set(), pendingPins=new Set();
   const workbench=page.querySelector('.tw-workbench'), list=page.querySelector('.tw-tree-body');
   const content=page.querySelector('.tw-task-content'), back=page.querySelector('.tw-mobile-list');
   const query=page.querySelector('#tw-query'), kind=page.querySelector('#tw-kind'), status=page.querySelector('#tw-state');
   const year=page.querySelector('#tw-year'), month=page.querySelector('#tw-month'), week=page.querySelector('#tw-week');
   const results=page.querySelector('.tw-results-bar'), clear=page.querySelector('#tw-clear-library'), count=page.querySelector('.tw-result-count');
-  let current, filters, period, plannedIds, updateTimeline;
+  let current, filters, period, plannedIds, updateTimeline, visibleIds;
 
   function showDetail(task,missing=false) {
     list.querySelector('[aria-current]')?.removeAttribute('aria-current');
@@ -490,7 +497,14 @@ function bindLibrary(ctx,page) {
     if(results.hidden){
       if(expanded)expandedTasks.add(id);
       else expandedTasks.delete(id);
+    }else{
+      if(expanded)collapsedMatches.delete(id);
+      else collapsedMatches.add(id);
     }
+  }
+
+  function drawList(){
+    list.innerHTML=taskListHTML(ordered,visibleIds,results.hidden?null:collapsedMatches,pendingPins);
   }
 
   function filter(periodSelection,initial=false) {
@@ -507,7 +521,7 @@ function bindLibrary(ctx,page) {
     const matches=ordered.filter(({task,path})=>(!plannedIds||plannedIds.has(task.id))
       && path.toLowerCase().includes(term) && (!filters.kind||task.kind===filters.kind)
       && (!filters.status||task.status===filters.status));
-    const visibleIds=new Set(matches.map(({task})=>task.id));
+    visibleIds=new Set(matches.map(({task})=>task.id));
     if(period.year){
       // Visit children before parents to include each matching path up to its root.
       for(let i=ordered.length-1;i>=0;i--){
@@ -517,7 +531,8 @@ function bindLibrary(ctx,page) {
     }
     results.hidden=!Object.values(filters).some(Boolean);
     count.textContent='找到 '+matches.length+' 项任务';
-    list.innerHTML=taskListHTML(ordered,visibleIds,!results.hidden);
+    collapsedMatches.clear();
+    drawList();
     const wanted=initial?ctx.id:current?.id;
     const missing=initial && wanted && !ctx.state.tasks.some(t=>t.id===wanted);
     const selectable=workbench.dataset.detail==='true' && visibleIds.has(wanted)?ordered:matches;
@@ -534,7 +549,31 @@ function bindLibrary(ctx,page) {
   month.onchange=()=>filter({year:year.value,month:month.value});
   week.onchange=apply;
   clear.onclick=()=>{query.value=kind.value=status.value='';filter({});query.focus();};
-  list.onclick=event=>{
+  list.onclick=async event=>{
+    const pin=event.target.closest('.tw-pin-toggle');
+    if(pin){
+      const task=ctx.state.tasks.find(task=>task.id===pin.dataset.pin);
+      if(pendingPins.has(task.id))return;
+      pendingPins.add(task.id);
+      pin.disabled=true;
+      try{
+        const saved=await ctx.api('task.pin',{id:task.id,pinned:!task.pinned,expected_updated_at:task.updated_at});
+        Object.assign(task,saved);
+        ordered=taskOrder(ctx.state.tasks);
+      }catch(error){ctx.toast(message(error));}
+      finally{
+        pendingPins.delete(task.id);
+        if(list.isConnected){
+          const focused=document.activeElement;
+          drawList();
+          showDetail(current);
+          if(focused===pin || focused===document.body){
+            list.querySelector('[data-pin="'+CSS.escape(task.id)+'"]')?.focus({preventScroll:true});
+          }
+        }
+      }
+      return;
+    }
     const toggle=event.target.closest('.tw-tree-toggle');
     if(toggle){
       setExpanded(toggle,toggle.getAttribute('aria-expanded')==='false');

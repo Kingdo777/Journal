@@ -58,6 +58,31 @@ class OperationTests(unittest.TestCase):
         assistant_service.dispatch(self.db, "model.save", {"base_url":"http://localhost/v1", "model":"test"})
         self.enterContext(patch.object(assistant_service, "_completion", side_effect=AssertionError("命令应由本机处理")))
 
+    def test_pin_confirm_and_query_and_previous_task_preview(self):
+        task = domain.command(self.db, "task.save", {"title": "整理报表"})["id"]
+        self.configure_chat_for_commands()
+        def chat(message):
+            return assistant_service.dispatch(self.db, "assistant.chat", {"message": message})
+
+        legacy = self.proposal("task.save", id=task, title="复核报表")
+        snapshot = json.loads(self.db.execute("SELECT initial_state FROM assistant_operations WHERE token=?",
+                                              (legacy["token"],)).fetchone()[0])
+        del snapshot["id"]["pinned"]
+        self.db.execute("UPDATE assistant_operations SET initial_state=? WHERE token=?",
+                        (json.dumps(snapshot), legacy["token"]))
+        ops.execute(self.db, legacy["token"])
+        request = {"intent":"operation", "action":"task.pin", "params":{"id":task, "pinned":True}}
+        with patch.object(assistant_service, "_completion", return_value=json.dumps(request)):
+            card = chat("把复核报表置顶")["operation"]
+        query = '操作 task.list {"pinned":true}'
+        self.assertNotIn(task, chat(query)["reply"])
+        self.assertIn("复核报表", card["summary"])
+        result = ops.execute(self.db, card["token"])
+        self.assertEqual(ops.execute(self.db, card["token"]), result)
+        self.assertIn(task, chat(query)["reply"])
+        ops.execute(self.db, self.proposal("task.pin", id=task, pinned=False)["token"])
+        self.assertNotIn(task, chat(query)["reply"])
+
     def test_key_entry_chat_create_edit_query_and_legacy_confirm(self):
         self.configure_chat_for_commands()
         def chat(text, **params):
