@@ -85,12 +85,12 @@ function taskOrder(tasks, compare=(a,b)=>b.created_at.localeCompare(a.created_at
     if(!children.has(task.parent_id)) children.set(task.parent_id, []);
     children.get(task.parent_id).push(task);
   }
-  function visit(task, depth, parentPath='') {
+  function visit(task, depth, parentPath='', rootId=task.id) {
     if(seen.has(task.id)) return;
     seen.add(task.id);
     const path=parentPath?parentPath+' / '+task.title:task.title;
-    rows.push({task,depth,path});
-    for(const child of children.get(task.id)||[]) visit(child,depth+1,path);
+    rows.push({task,depth,path,rootId});
+    for(const child of children.get(task.id)||[]) visit(child,depth+1,path,rootId);
   }
   ordered.filter(t=>!ids.has(t.parent_id)).forEach(t=>visit(t,0));
   ordered.forEach(t=>visit(t,0));
@@ -515,8 +515,12 @@ function bindLibrary(ctx,page) {
     periodOptions(week,'全部周',period.weeks,period.week);
     filters={q:query.value,kind:kind.value,status:status.value,year:period.year,month:period.month,week:period.week};
     const term=filters.q.trim().toLowerCase();
-    const matches=ordered.filter(({task,path})=>path.toLowerCase().includes(term)
-      && (!filters.kind||task.kind===filters.kind) && (!filters.status||task.status===filters.status) && period.matches(task));
+    const periodRoots=period.year
+      ? new Set(ordered.filter(({task})=>period.matches(task)).map(row=>row.rootId))
+      : null;
+    const matches=ordered.filter(({task,path,rootId})=>(!periodRoots||periodRoots.has(rootId))
+      && path.toLowerCase().includes(term) && (!filters.kind||task.kind===filters.kind)
+      && (!filters.status||task.status===filters.status));
     results.hidden=!Object.values(filters).some(Boolean);
     count.textContent='找到 '+matches.length+' 项任务';
     list.innerHTML=taskListHTML(ordered,matches,!results.hidden);
