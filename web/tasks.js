@@ -101,7 +101,7 @@ function taskChoices(tasks,selected,include=()=>true) {
     .map(({task,path})=>option(task.id,path,selected)).join('');
 }
 
-const collapsedTasks=new Set();
+const expandedTasks=new Set();
 
 function taskListHTML(ordered,matches,filtered) {
   if(!matches.length)return '<p class="tw-empty-filter">没有匹配的任务</p>';
@@ -120,7 +120,7 @@ function taskListHTML(ordered,matches,filtered) {
     const {task,path,depth}=row;
     const meta=[KINDS[task.kind],task.due?'截止 '+task.due:''].filter(Boolean).join(' · ');
     const id=esc(task.id), title=esc(task.title);
-    const expanded=filtered || !collapsedTasks.has(task.id);
+    const expanded=filtered || expandedTasks.has(task.id);
     const groupId='tw-children-'+id;
     const toggle=children.length?'<button type="button" class="tw-tree-toggle" data-branch="'+id+'" aria-controls="'+groupId+'" aria-expanded="'+expanded+'" aria-label="'+(expanded?'收起':'展开')+'「'+title+'」的子任务">'+icon('arrow')+'</button>':'';
     const select='<button type="button" class="tw-tree-row" data-id="'+id+'" title="'+esc(path)+'">'+
@@ -503,8 +503,8 @@ function bindLibrary(ctx,page) {
     const title=toggle.nextElementSibling.querySelector('strong').textContent;
     toggle.setAttribute('aria-label',(expanded?'收起':'展开')+'「'+title+'」的子任务');
     if(results.hidden){
-      if(expanded)collapsedTasks.delete(id);
-      else collapsedTasks.add(id);
+      if(expanded)expandedTasks.add(id);
+      else expandedTasks.delete(id);
     }
   }
 
