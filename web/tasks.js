@@ -160,15 +160,19 @@ export function renderTasks(ctx) {
     '<button class="tw-link tw-mobile-list" type="button">返回任务列表</button><div class="tw-task-content"></div></section></div></section>';
 }
 
-function entryFiles(ctx, entry) {
-  return (entry.attachments||[]).map(file=>'<a class="tw-file" href="'+esc(ctx.fileUrl(file.id))+'" target="_blank" rel="noopener">'+icon('clip')+esc(file.name)+'</a>').join('');
+function fileLinks(ctx, files, download=false) {
+  return (files||[]).map(file=>{
+    const name=esc(file.name);
+    const action=download?'download="'+name+'" title="下载附件"':'target="_blank" rel="noopener"';
+    return '<a class="tw-file" href="'+esc(ctx.fileUrl(file.id))+'" '+action+'>'+icon('clip')+name+'</a>';
+  }).join('');
 }
 function timelineDate(day, showYear) {
   const year=showYear?'<small>'+esc(day.slice(0,4))+'</small>':'';
   return '<time datetime="'+esc(day)+'" title="'+esc(day)+'">'+year+esc(shortDate(day))+'</time>';
 }
 function timelineNode(ctx,entry,dateLabel) {
-  const files=entryFiles(ctx,entry);
+  const files=fileLinks(ctx,entry.attachments);
   const details='<div class="tw-detail-text">'+esc(entry.detail||entry.title)+'</div>'+
     (files?'<div class="tw-files">'+files+'</div>':'')+
     '<div class="tw-node-actions">'+itemButton('edit-entry','编辑',entry.id)+itemButton('edit-entry-ai','AI 编辑',entry.id)+'</div>';
@@ -207,8 +211,12 @@ function taskDetail(ctx,task,period,byId) {
   const {tasks}=data(ctx);
   if(previousTask!==task.id){keyOnly=false;previousTask=task.id;}
   const children=descendants(tasks,task.id); children.delete(task.id);
+  const files=fileLinks(ctx,task.attachments,true);
+  const info=task.detail||files?'<section class="tw-task-info"><h3>'+(task.detail?'任务详情':'任务附件')+'</h3>'+
+    (task.detail?'<p class="tw-detail-text">'+esc(task.detail)+'</p>':'')+
+    (files?'<div class="tw-files">'+files+'</div>':'')+'</section>':'';
   return '<div class="tw-page-head"><div><div class="tw-title-line"><h2>'+esc(task.title)+'</h2>'+statusSelect(task)+'</div><div class="tw-detail-meta">'+sections([KINDS[task.kind],...(task.due?['截止 '+task.due]:[]),...(task.parent_id?['上级 · '+taskPath(byId,task.parent_id)]:[]),...(task.kind==='recurring'&&task.repeat_days?['每 '+task.repeat_days+' 天一次']:[])])+'</div></div><div class="tw-actions">'+button('ai','AI 记录','ai',false,'data-id="'+esc(task.id)+'"')+button('new-entry','添加进展','plus',true,'data-id="'+esc(task.id)+'"')+'</div></div>'+
-    '<div class="tw-timeline-top"><h2>进展时间线</h2><div class="tw-inline">'+itemButton('edit-task','任务设置',task.id)+itemButton('edit-task-ai','用 AI 编辑任务',task.id)+itemButton('new-child','添加子任务',task.id)+'</div></div>'+
+    info+'<div class="tw-timeline-top"><h2>进展时间线</h2><div class="tw-inline">'+itemButton('edit-task','任务设置',task.id)+itemButton('edit-task-ai','用 AI 编辑任务',task.id)+itemButton('new-child','添加子任务',task.id)+'</div></div>'+
     '<div class="tw-listtools tw-filters"><button type="button" id="tw-key-only" class="tw-btn" aria-pressed="'+keyOnly+'" aria-controls="tw-feed">'+icon('filter')+'仅看关键进展</button>'+(children.size?'<select id="tw-subtask" aria-label="筛选子任务">'+option('','任务及全部子任务','')+tasks.filter(t=>children.has(t.id)).map(t=>option(t.id,taskPath(byId,t.id))).join('')+'</select>':'')+'<label class="tw-date-filter">'+icon('calendar')+'<input type="date" id="tw-filter-day" min="'+(period.startDay||MIN_DAY)+'" max="'+(period.endDay||MAX_DAY)+'" aria-label="按工作日期定位"></label><button type="button" id="tw-clear-day" class="tw-link" hidden>清除筛选</button></div><div id="tw-feed">'+progressFeed(ctx,descendants(tasks,task.id),period)+'</div>';
 }
 
@@ -261,6 +269,38 @@ function inputField(name,title,type,value='',props='') {
 function selectField(name,title,options,props='') {
   return '<label class="tw-field"><span>'+esc(title)+'</span><select name="'+name+'" '+props+'>'+options+'</select></label>';
 }
+function taskDetailField(value='') {
+  return '<label class="tw-field"><span>任务详情</span><textarea rows="3" name="detail">'+esc(value)+'</textarea></label>';
+}
+function attachmentField() {
+  return '<div class="tw-field"><span>附件</span><div class="tw-files" data-filelist></div><label class="tw-upload">'+icon('clip')+' 添加图片或文件<input type="file" multiple name="upload"></label></div>';
+}
+function bindAttachments(ctx,form,existing) {
+  const files=(existing||[]).slice();
+  const list=form.querySelector('[data-filelist]'), input=form.elements.upload;
+  function draw() {
+    list.innerHTML=files.map((file,index)=>'<span class="tw-file">'+icon('file')+esc(file.name)+
+      '<button type="button" aria-label="移除 '+esc(file.name)+'" data-remove="'+index+'">'+icon('close')+'</button></span>').join('');
+  }
+  input.onchange=()=>{
+    files.push(...input.files);
+    input.value='';
+    draw();
+  };
+  list.onclick=event=>{
+    const button=event.target.closest('[data-remove]');
+    if(!button)return;
+    files.splice(Number(button.dataset.remove),1);
+    draw();
+  };
+  draw();
+  return async ()=>{
+    for(const [index,file] of files.entries()){
+      if(!file.id)files[index]=await ctx.upload(file);
+    }
+    return files.slice();
+  };
+}
 function parentFields() {
   return selectField('parent_root','所属一级任务','')+selectField('parent_child','所属二级任务（可选）','');
 }
@@ -304,6 +344,7 @@ function formDialog(title, body, submitLabel, onSubmit) {
   dialog.innerHTML='<form class="tw-form"><header><h2>'+esc(title)+'</h2><button type="button" class="tw-iconbutton" data-dismiss aria-label="关闭">'+icon('close')+'</button></header><div class="tw-form-main">'+body+'<p class="tw-error" role="alert" hidden></p></div><footer><button type="button" class="tw-btn" data-dismiss>取消</button><button type="submit" class="tw-btn tw-primary">'+esc(submitLabel)+'</button></footer></form>';
   document.body.append(dialog);
   const form=dialog.querySelector('form'), submit=form.querySelector('[type=submit]'), error=form.querySelector('.tw-error');
+  const fields=form.querySelector('.tw-form-main');
   let result=null, busy=false, resolveClosed;
   const closed = new Promise(resolve=>{resolveClosed=resolve;});
   function showError(value) { error.textContent=value; error.hidden=!value; }
@@ -313,12 +354,12 @@ function formDialog(title, body, submitLabel, onSubmit) {
   form.onsubmit=async ev=>{
     ev.preventDefault();
     if(busy||!form.reportValidity())return;
-    busy=true; submit.disabled=true; submit.textContent='正在保存…'; showError('');
+    busy=true; fields.inert=true; submit.disabled=true; submit.textContent='正在保存…'; showError('');
     try {
       result=await onSubmit(form);
       dialog.close();
     } catch(e) { showError(message(e)); }
-    finally {busy=false;submit.disabled=false;submit.textContent=submitLabel;}
+    finally {busy=false;fields.inert=false;submit.disabled=false;submit.textContent=submitLabel;}
   };
   dialog.showModal();
   return {dialog,form,closed,showError};
@@ -328,22 +369,25 @@ export function openTask(ctx, task=null, parentId=null) {
   const {tasks}=data(ctx), editing=!!task?.id;
   const kind=task?.kind||'short';
   const body=inputField('title','任务名称','text',task?.title||'','required autofocus placeholder="例如，开发日报系统"')+
+    taskDetailField(task?.detail)+
     '<div class="tw-form-grid">'+selectField('kind','任务类型',Object.entries(KINDS).map(([k,v])=>option(k,v,kind)).join(''))+
     inputField('due','截止日期（可选）','date',task?.due||'')+'</div>'+
     parentFields()+
     '<div class="tw-cycle-options" hidden><label class="tw-check"><input type="checkbox" name="auto_plan" '+(task?.auto_plan?'checked':'')+'> 到期自动加入周计划</label>'+
-    '<fieldset class="tw-recurrence" hidden disabled><legend>周期规则</legend><div class="tw-form-grid">'+inputField('anchor','首次执行日期','date',task?.anchor||'','required')+inputField('repeat_days','每隔多少天执行','number',String(task?.repeat_days??''),'required min="1" step="1"')+'</div></fieldset></div>';
+    '<fieldset class="tw-recurrence" hidden disabled><legend>周期规则</legend><div class="tw-form-grid">'+inputField('anchor','首次执行日期','date',task?.anchor||'','required')+inputField('repeat_days','每隔多少天执行','number',String(task?.repeat_days??''),'required min="1" step="1"')+'</div></fieldset></div>'+attachmentField();
   const {form,closed}=formDialog(editing?'编辑任务':parentId?'添加子任务':'新建任务',body,'保存任务',async f=>{
     const el=f.elements, kind=el.kind.value;
-    const payload={title:el.title.value.trim(),kind,parent_id:selectedParent(),due:el.due.value||null};
+    const payload={title:el.title.value.trim(),detail:el.detail.value.trim(),kind,parent_id:selectedParent(),due:el.due.value||null};
     if(!payload.title)throw Error('请输入任务名称。');
     if(editing)Object.assign(payload,{id:task.id,expected_updated_at:task.updated_at});
     if(kind==='recurring'){
       payload.auto_plan=el.auto_plan.checked;
       if(payload.auto_plan)Object.assign(payload,{repeat_days:Number(el.repeat_days.value),anchor:el.anchor.value});
     }
+    payload.attachments=await saveAttachments();
     const res=await ctx.api('task.save',payload);await refreshed(ctx,editing?'任务已更新':'任务已创建');return res;
   });
+  const saveAttachments=bindAttachments(ctx,form,task?.attachments);
   const selectedParent=bindParentFields(form,tasks,task,parentId);
   function update() {
     const {kind,auto_plan}=form.elements, recurring=kind.value==='recurring';
@@ -369,8 +413,9 @@ export function openPlan(ctx) {
     selectField('task_id','进行中的任务或子任务',option('','选择任务','')+choices,'required')+'</fieldset>':'';
   const create='<fieldset class="tw-plan-fields" data-create-task'+(choices?' disabled hidden':'')+'>'+
     inputField('title','新任务名称','text','','required')+
+    taskDetailField()+
     selectField('kind','任务类型',Object.entries(KINDS).map(([k,v])=>option(k,v,'short')).join(''))+
-    parentFields()+'</fieldset>';
+    parentFields()+attachmentField()+'</fieldset>';
   const clientToken=submissionToken();
   const {form,closed}=formDialog(choices?'添加周计划':'新建任务并加入周计划',mode+select+create,'加入周计划',async f=>{
     const el=f.elements;
@@ -380,13 +425,14 @@ export function openPlan(ctx) {
     }else{
       const title=el.title.value.trim();
       if(!title)throw Error('请输入新任务名称。');
-      payload.new_task={title,kind:el.kind.value,parent_id:selectedParent()};
+      payload.new_task={title,detail:el.detail.value.trim(),kind:el.kind.value,parent_id:selectedParent(),attachments:await saveAttachments()};
       payload.client_token=clientToken;
     }
     const result=await ctx.api('plan.save',payload);
     await refreshed(ctx,'已加入周计划');
     return result;
   });
+  const saveAttachments=bindAttachments(ctx,form);
   const selectedParent=bindParentFields(form,tasks);
   if(choices){
     const existing=form.querySelector('[data-existing-task]'), fresh=form.querySelector('[data-create-task]');
@@ -403,7 +449,6 @@ export function openPlan(ctx) {
 export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
   const editing=!!entry?.id, draft={...(entry||{}),...initial}, originalDay=draft.day||((ctx.page==='day')?ctx.day:null)||ctx.today;
   let state=data(ctx);
-  const files=(draft.attachments||[]).map(f=>({id:f.id,name:f.name})), pending=[];
   const clientToken=submissionToken();
   const tasked=state.plans.find(p=>p.id===draft.plan_id)?.task_id||draft.task_id||preferredTaskId||'';
   const body=inputField('day','实际工作日期','date',originalDay,'required')+
@@ -412,16 +457,13 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
     inputField('title','进展标题','text',draft.title||'','required placeholder="用一句话记录本次成果"')+
     '<label class="tw-check tw-key-check"><input name="is_key" type="checkbox"'+(draft.is_key?' checked':'')+'> 标为关键进展</label>'+
     '<label class="tw-field"><span>具体内容</span><textarea rows="4" name="detail" placeholder="可补充过程、结果或阻塞">'+esc(draft.detail||'')+'</textarea></label>'+
-    '<div class="tw-field"><span>附件</span><div class="tw-files" data-filelist></div><label class="tw-upload">'+icon('clip')+' 添加图片或文件<input type="file" multiple name="upload"></label></div>';
+    attachmentField();
   const {dialog,form,closed,showError}=formDialog(editing?'编辑进展':'添加进展',body,editing?'保存修改':'保存进展',async f=>{
     const el=f.elements, task=el.task_id.value, week=monday(el.day.value);
     if(!task)throw Error('请选择所属任务。');
     const selected=state.plans.find(p=>p.week===week&&p.task_id===task);
     if(!el.title.value.trim())throw Error('请填写进展标题。');
-    while(pending.length) {
-      const saved=await ctx.upload(pending[0]);files.push({id:saved.id,name:saved.name});pending.shift();drawFiles();
-    }
-    const payload={task_id:task,day:el.day.value,title:el.title.value.trim(),detail:el.detail.value.trim(),is_key:el.is_key.checked,attachments:files.slice(),source:draft.source||'manual',client_token:clientToken};
+    const payload={task_id:task,day:el.day.value,title:el.title.value.trim(),detail:el.detail.value.trim(),is_key:el.is_key.checked,attachments:await saveAttachments(),source:draft.source||'manual',client_token:clientToken};
     if(selected)payload.plan_id=selected.id;
     if(editing)Object.assign(payload,{id:entry.id,expected_updated_at:entry.updated_at});
     const result=initial._submit?await initial._submit(payload):await ctx.api('entry.save',payload);
@@ -433,15 +475,7 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
     return result;
   });
   const el=form.elements;
-  function drawFiles() {
-    const picker=form.querySelector('[data-filelist]');
-    picker.innerHTML=[...files,...pending].map((f,i)=>'<span class="tw-file">'+icon('file')+esc(f.name)+'<button type="button" aria-label="移除 '+esc(f.name)+'" data-remove="'+i+'">'+icon('close')+'</button></span>').join('');
-    picker.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{
-      const i=Number(b.dataset.remove);
-      if(i<files.length)files.splice(i,1);else pending.splice(i-files.length,1);
-      drawFiles();
-    });
-  }
+  const saveAttachments=bindAttachments(ctx,form,draft.attachments);
   function updateTasks(wanted){
     const week=monday(clampDay(el.day.value)||clampDay(originalDay)||clampDay(ctx.today));
     const members=new Set(state.plans.filter(p=>p.week===week).map(p=>p.task_id));
@@ -450,7 +484,6 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
     el.task_id.value=wanted;
     if(el.task_id.selectedIndex<0)el.task_id.value='';
   }
-  el.upload.onchange=()=>{pending.push(...el.upload.files);el.upload.value='';drawFiles();};
   el.day.onchange=()=>updateTasks(el.task_id.value);
   form.querySelector('[data-form-newtask]').onclick=async()=>{
     try{
@@ -462,7 +495,7 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
       }
     }catch(e){showError(message(e));}
   };
-  drawFiles();updateTasks(tasked);
+  updateTasks(tasked);
   return closed;
 }
 

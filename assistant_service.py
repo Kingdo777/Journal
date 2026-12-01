@@ -421,6 +421,10 @@ def _model_message(profile, message, ctx, prefs, history, capture=False, interac
     system = SYSTEM_PROMPT + "\n" + _OUTPUT_RULES
     if interactive:
         state["当周每日标记"] = ctx.get("day_marks", [])
+        selected_task = next((task for task in ctx["tasks"] if task["id"] == ctx.get("task_id")), None)
+        if selected_task:
+            state["当前任务详情"] = selected_task["detail"]
+            state["当前任务附件"] = [file["name"] for file in selected_task["attachments"]]
         system += ("\n工作手记操作接口参考\n" + API_REFERENCE + "\n这是已提供的动作及参数白名单："
                    + json.dumps(operations.ACTIONS, ensure_ascii=False) +
                    "\n仅输出一个 JSON 对象。读取数据和变更采用 "
@@ -590,13 +594,20 @@ def _route_result(db, route, ctx, data, mode):
                 return _response(mode, "clarify", "请明确要添加的本机项目目录。")
     # File references come from the composer, never from generated tool arguments.
     params.pop("attachments", None)
+    if action == "plan.save":
+        for field in ("new_task", "new_parent"):
+            if isinstance(params.get(field), dict):
+                params[field] = params[field].copy()
+                params[field].pop("attachments", None)
+        if isinstance(params.get("new_task"), dict) and data.get("attachments"):
+            params["new_task"]["attachments"] = data["attachments"]
     if action == "task.save" and ctx["task_id"] and data.get("message", "").startswith("请更新任务「"):
         if params.get("id") not in (None, ctx["task_id"]):
             return _response(mode, "clarify", "请选择要更新的原任务。")
         params["id"] = ctx["task_id"]
     if action == "entry.save" and ctx["selected"] and not params.get("id"):
         params["id"] = ctx["selected"]["id"]
-    if action in {"work.record", "entry.save"} and data.get("attachments"):
+    if action in {"work.record", "entry.save", "task.save"} and data.get("attachments"):
         params["attachments"] = data["attachments"]
     if action == "plan.save" or (action == "plan.list" and "id" not in params):
         params.setdefault("week", ctx["day"])

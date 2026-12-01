@@ -72,7 +72,7 @@ class WorklogTests(unittest.TestCase):
         self.command("task.pin", id=child, pinned=False, expected_updated_at=edited["updated_at"])
         self.assertFalse(any(t["pinned"] for t in self.state()["tasks"]))
 
-    def test_task_pin_migrates_existing_tasks_once(self):
+    def test_task_metadata_migrates_existing_tasks_once(self):
         self.db.execute("DROP TABLE tasks")
         self.db.execute("""CREATE TABLE tasks (
             id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
@@ -84,9 +84,13 @@ class WorklogTests(unittest.TestCase):
         domain.init(self.db)
         old, = self.state()["tasks"]
         self.assertEqual((old["title"], old["updated_at"], old["pinned"]), ("联调", stamp, False))
+        self.assertEqual((old["detail"], old["attachments"]), ("", []))
         self.command("task.pin", id="old", pinned=True)
+        self.command("task.save", id="old", detail="已核对原任务")
         domain.init(self.db)
-        self.assertIs(self.state()["tasks"][0]["pinned"], True)
+        upgraded, = self.state()["tasks"]
+        self.assertIs(upgraded["pinned"], True)
+        self.assertEqual((upgraded["detail"], upgraded["attachments"]), ("已核对原任务", []))
 
     def test_work_dates_reject_out_of_range_inputs(self):
         task = self.task()

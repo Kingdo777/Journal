@@ -173,6 +173,32 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(http("POST", "/api/state", {}, legacy_workspace="personal")[1]["tasks"], [])
         self.assertEqual(legacy_demo.read_bytes(), b"existing example database")
 
+    def test_week_plan_task_files_survive_partial_edits_and_can_be_cleared(self):
+        day = "2026-12-01"
+        raw = b"task-only file"
+        code, file = http("POST", "/api/upload?name=check.txt", raw, "application/octet-stream")
+        self.assertEqual(code, 201)
+        root = self.call("task.save", {"title": "交付"})["id"]
+        body = "核对清单\n保留签字页"
+        result = self.call("plan.save", {"week": day, "new_task": {
+            "title": "验收", "parent_id": root, "detail": body,
+            "attachments": [{"id": file["id"], "name": "错误文件名"}, file["id"]]}})
+        task_id = result["task_id"]
+        self.call("task.save", {"id": task_id, "title": "交付验收"})
+        self.call("task.pin", {"id": task_id, "pinned": True})
+        self.call("task.status", {"id": task_id, "status": "done"})
+        self.assertEqual(http("POST", "/api/task.save", {"id":task_id, "detail":"更改", "attachments":["missing"]})[0], 400)
+        state = self.call("state", {"day": day})
+        tasks = {t["id"]:t for t in state["tasks"]}
+        self.assertEqual((tasks[root]["detail"], tasks[root]["attachments"]), ("", []))
+        original = tasks[task_id]
+        self.assertEqual((original["detail"], original["attachments"]), (body, [{"id":file["id"], "name":"check.txt"}]))
+        self.assertEqual(state["entries"], [])
+        self.assertEqual(http("GET", "/files/"+file["id"])[1], raw)
+        self.call("task.save", {"id":task_id, "expected_updated_at":original["updated_at"], "detail":"", "attachments":[]})
+        cleared = next(t for t in self.call("state", {"day":day})["tasks"] if t["id"] == task_id)
+        self.assertEqual((cleared["detail"], cleared["attachments"], cleared["parent_id"]), ("", [], root))
+
     def test_upload_edit_report_snapshot_and_reopen(self):
         today = self.call("state", {})["today"]
         monday = server.domain._monday(server.domain._date(today)).isoformat()

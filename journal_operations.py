@@ -15,7 +15,7 @@ ACTIONS = {
     "entry.list": ("id", "query", "task_id", "plan_id", "day", "is_key"),
     "day.list": ("day", "week"),
     "day.mark": ("day", "kind"),
-    "task.save": ("id", "title", "kind", "parent_id", "status", "due", "anchor", "repeat_days", "auto_plan"),
+    "task.save": ("id", "title", "detail", "attachments", "kind", "parent_id", "status", "due", "anchor", "repeat_days", "auto_plan"),
     "task.status": ("id", "status"),
     "task.pin": ("id", "pinned"),
     "plan.save": ("task_id", "new_task", "new_parent", "week"),
@@ -171,10 +171,6 @@ def _journal_list(db, action, p):
             if row.get("is_key"):
                 line = "【关键进展】" + line
             line = f"{row['day']} · {tasks[task_id]['title']} · {line}"
-            if row["detail"] and row["detail"] != row["title"]:
-                line += "\n  " + row["detail"]
-            if row["attachments"]:
-                line += "\n  附件：" + "、".join(f["name"] for f in row["attachments"])
         else:
             task = row if group == "task" else tasks[task_id]
             if task["parent_id"]:
@@ -184,6 +180,11 @@ def _journal_list(db, action, p):
                 line += " · 已置顶"
             if row["due"]:
                 line += " · 截止 " + row["due"]
+        if group == "entry" or (group == "task" and (item_id or p.get("query"))):
+            if row["detail"] and row["detail"] != row["title"]:
+                line += "\n  " + row["detail"]
+            if row["attachments"]:
+                line += "\n  附件：" + "、".join(f["name"] for f in row["attachments"])
         selected.append(f"- {line}\n  ID：{row['id']}")
     return "\n".join(selected) or "没有匹配的记录。"
 
@@ -394,7 +395,8 @@ def _summary(action, p, refs):
             value = "开启" if value else "关闭"
         elif value is None or value == "":
             value = "清除"
-        lines.append(f"{LABELS[field]}：{value}")
+        label = "任务详情" if action == "task.save" and field == "detail" else LABELS[field]
+        lines.append(f"{label}：{value}")
     if "membership" in refs and refs["membership"] is None:
         lines.append("将该任务加入工作日期所在周的计划")
     if action == "collector.run":
@@ -414,7 +416,7 @@ def _summary(action, p, refs):
             lines.append("地址已跨源变更，保存时会清除这项连接原有的 API Key。")
     if action == "report.archive":
         lines.extend(["", p["markdown"]])
-    if action == "entry.save" and p.get("attachments"):
+    if action in ("entry.save", "task.save") and p.get("attachments"):
         lines.append("附件：" + "、".join(f["name"] for f in p["attachments"]))
     return "\n".join(lines)
 
@@ -444,9 +446,14 @@ def _prepare(db, action, p):
             p["markdown"] = report["markdown"]
         if action == "entry.save" and not p.get("id"):
             p["source"] = "assistant"
-        if action in ("work.record", "entry.save") and "attachments" in p:
-            existing = json.loads(refs["id"]["attachments"]) if action == "entry.save" and "id" in refs else []
+        if action in ("work.record", "entry.save", "task.save") and "attachments" in p:
+            existing = json.loads(refs["id"]["attachments"]) if "id" in refs else []
             p["attachments"] = json.loads(domain._attachments(db, existing + p["attachments"]))
+        if action == "plan.save":
+            for field in ("new_task", "new_parent"):
+                task = p.get(field, {})
+                if "attachments" in task:
+                    task["attachments"] = json.loads(domain._attachments(db, task["attachments"]))
         if action not in ("collector.run", "model.test"):
             preview = _write(db, action, p, refs)
             if action == "collector.save":
@@ -508,11 +515,13 @@ def _execute(db, token):
     if action == "entry.save" and "id" in preview_refs:
         # Pre-migration entry snapshots predate the default-false milestone column.
         preview_refs["id"].setdefault("is_key", 0)
-    # Older pending confirmations captured task rows before pinning was available.
+    # Fill defaults for task fields added after an existing preview was created.
     for key, current in refs.items():
         previous = preview_refs.get(key)
         if isinstance(previous, dict) and isinstance(current, dict) and "pinned" in current:
             previous.setdefault("pinned", 0)
+            previous.setdefault("detail", "")
+            previous.setdefault("attachments", "[]")
     if refs != preview_refs:
         raise ValueError("关联记录或设置已变化，请重新生成操作预览")
     if action == "collector.save" and sorted(set(map(collector.project_path, p["projects"]))) != p["projects"]:

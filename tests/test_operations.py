@@ -67,7 +67,8 @@ class OperationTests(unittest.TestCase):
         legacy = self.proposal("task.save", id=task, title="复核报表")
         snapshot = json.loads(self.db.execute("SELECT initial_state FROM assistant_operations WHERE token=?",
                                               (legacy["token"],)).fetchone()[0])
-        del snapshot["id"]["pinned"]
+        for field in ("pinned", "detail", "attachments"):
+            snapshot["id"].pop(field, None)
         self.db.execute("UPDATE assistant_operations SET initial_state=? WHERE token=?",
                         (json.dumps(snapshot), legacy["token"]))
         ops.execute(self.db, legacy["token"])
@@ -323,6 +324,35 @@ class OperationTests(unittest.TestCase):
         ops.execute(self.db, card["token"])
         row = domain.state(self.db, self.day)["entries"][0]
         self.assertEqual([f["id"] for f in row["attachments"]], ["first","second"])
+
+    def test_chat_task_edit_appends_only_submitted_files_after_confirmation(self):
+        self.configure_chat_for_commands()
+        self.db.executemany("INSERT INTO files(id,name) VALUES (?,?)",
+                            [("old","清单.txt"), ("new","验收.txt"), ("unrelated","其他.txt")])
+        task = domain.command(self.db, "task.save", {"title":"联调", "attachments":["old"]})["id"]
+        params = {"id":task, "detail":"交付签字记录", "attachments":["unrelated"]}
+        card = assistant_service.dispatch(self.db, "assistant.chat", {
+            "message":"操作 task.save " + json.dumps(params, ensure_ascii=False),
+            "attachments":[{"id":"new","name":"客户端名称"}]})["operation"]
+        self.assertIn("验收.txt", card["summary"])
+        self.assertNotIn("其他.txt", card["summary"])
+        self.assertNotIn("客户端名称", card["summary"])
+        self.assertEqual(domain.state(self.db, self.day)["tasks"][0]["detail"], "")
+        ops.execute(self.db, card["token"])
+        edited, = domain.state(self.db, self.day)["tasks"]
+        self.assertEqual(edited["detail"], params["detail"])
+        self.assertEqual([file["id"] for file in edited["attachments"]], ["old", "new"])
+
+        nested = {"new_parent":{"title":"二期", "attachments":["unrelated"]},
+                  "new_task":{"title":"签收", "detail":"二期验收", "attachments":["unrelated"]}}
+        card = assistant_service.dispatch(self.db, "assistant.chat", {
+            "message":"操作 plan.save " + json.dumps(nested, ensure_ascii=False),
+            "attachments":["new"]})["operation"]
+        self.assertNotIn("其他.txt", card["summary"])
+        result = ops.execute(self.db, card["token"])["result"]
+        tasks = {t["id"]:t for t in domain.state(self.db, self.day)["tasks"]}
+        self.assertEqual(tasks[result["parent_id"]]["attachments"], [])
+        self.assertEqual(tasks[result["task_id"]]["attachments"], [{"id":"new", "name":"验收.txt"}])
 
     def test_model_deletion_preview_uses_only_public_metadata(self):
         with self.db:

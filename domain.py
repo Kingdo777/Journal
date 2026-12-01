@@ -23,7 +23,8 @@ def _init_schema(db):
             status TEXT NOT NULL, parent_id TEXT REFERENCES tasks(id), due TEXT,
             repeat_days INTEGER, anchor TEXT, auto_plan INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-            pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)))""",
+            pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),
+            detail TEXT NOT NULL DEFAULT '', attachments TEXT NOT NULL DEFAULT '[]')""",
         """CREATE TABLE IF NOT EXISTS plans (
             id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
             week TEXT NOT NULL, title TEXT NOT NULL, due TEXT, status TEXT NOT NULL,
@@ -59,8 +60,13 @@ def _init_schema(db):
     ]
     for sql in statements:
         db.execute(sql)
-    if "pinned" not in {column[1] for column in db.execute("PRAGMA table_info(tasks)")}:
+    task_columns = {column[1] for column in db.execute("PRAGMA table_info(tasks)")}
+    if "pinned" not in task_columns:
         db.execute("ALTER TABLE tasks ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")
+    if "detail" not in task_columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN detail TEXT NOT NULL DEFAULT ''")
+    if "attachments" not in task_columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
     if "is_key" not in {column[1] for column in db.execute("PRAGMA table_info(entries)")}:
         db.execute("ALTER TABLE entries ADD COLUMN is_key INTEGER NOT NULL DEFAULT 0 CHECK(is_key IN (0,1))")
 
@@ -237,6 +243,10 @@ def _save_task(db, data):
                due=due,
                repeat_days=interval, anchor=anchor, auto_plan=int(auto),
                created_at=old.get("created_at", stamp), updated_at=stamp)
+    if "detail" in data:
+        new["detail"] = _text(data["detail"], "任务详情", required=False)
+    if "attachments" in data:
+        new["attachments"] = _attachments(db, data["attachments"])
     _write(db, "tasks", new)
     return _task_saved(db, old, new)
 
@@ -565,6 +575,7 @@ def _state(db, day):
     for task in tasks:
         task["auto_plan"] = bool(task["auto_plan"])
         task["pinned"] = bool(task["pinned"])
+        task["attachments"] = json.loads(task["attachments"])
     plans, aliases = _plan_views(db, day, {task["id"]: task for task in tasks})
     entries = [dict(row) for row in db.execute("SELECT * FROM entries ORDER BY day DESC,created_at DESC")]
     for entry in entries:

@@ -23,11 +23,13 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | `GET /api/health` | 无 | `app, today, version` |
 | `state` | 可选 `day, include_plan_calendar` | `today, tasks, plans, entries, events, plan_events, day_marks, settings, collector`。`day_marks` 按日期列出选定周已设置的 `{day,kind}`。`include_plan_calendar:true` 额外返回 `projected_plan_weeks`，以任务 ID 为键列出当前及未来自动排期的周一日期，供任务库与已保存的计划合并筛选。每个任务在同一周对应一条计划。计划行的标题、状态和截止日期取自任务，进展的 `plan_id` 指向相应任务的周计划记录。 |
 | `day.mark` | `day, kind` | 返回 `{day,kind}`。`rest` 表示当天休息且无已确认进展，`overtime` 表示周六或周日加班，`null` 撤销当天的标记。可标记今天及过去的日期。后续补录或移动进展到休息日时，系统会同时清除该日的休息标记。 |
-| `task.save` | 新建至少 `title`。编辑提供 `id`。可用 `kind, parent_id, status, due, auto_plan, anchor, repeat_days, expected_updated_at`。 | `id, updated_at`。用 `parent_id:null` 设为独立任务。周期自动排期需要起始日和正整数天数。 |
+| `task.save` | 新建至少 `title`。编辑提供 `id`。可用 `detail, attachments, kind, parent_id, status, due, auto_plan, anchor, repeat_days, expected_updated_at`。 | `id, updated_at`。用 `parent_id:null` 设为独立任务。周期自动排期需要起始日和正整数天数。 |
 | `task.status` | `id, status`，可传 `expected_updated_at, calendar_day` | 返回 `id, updated_at`。提供正在查看的日期 `calendar_day` 时，额外返回这项任务已保存的周计划及查看周的预排计划（`plans`），还有当前和未来自动排期的周一日期列表（`projected_plan_weeks`）。 |
 | `task.pin` | `id, pinned`，可传 `expected_updated_at` | 返回 `id, pinned, updated_at`。`pinned` 是布尔值，在 `state.tasks` 中可读取，默认为 `false`。 |
 | `plan.save` | `task_id` 与 `new_task` 二选一。`new_task` 填新任务字段，如 `{"title":"核对报表"}`。可传 `week`（当前查看周内的日期，默认本周）。 | 将进行中的任务或子任务加入该周，已选入的任务返回相同计划标识。提供 `new_task` 时在一次提交中新建任务并加入周计划。返回 `id, task_id, updated_at`。 |
 | `entry.save` | 新建用 `day, title` 和 `task_id` 或 `plan_id`。可选 `detail, attachments, source, client_token, is_key`。`is_key` 为布尔值，标记这条进展是否是关键节点。新建默认 false，编辑时省略则沿用原标记。编辑传 `id` 和变动字段，可传 `expected_updated_at`。 | `id, updated_at`。传 `task_id` 时复用或加入工作日期所在周的计划；传 `plan_id` 时须和进展日在同一周。新建重试使用原 `client_token`（1 至 256 字符）。编辑省略 `attachments` 会保留原附件。显式传入列表会替换整组。 |
+
+任务的 `detail` 是可选文本，`attachments` 是已上传文件的引用列表。`state.tasks` 返回文件的 `id, name`。已有任务默认详情为空字符串，附件为空列表。通过 `task.save` 编辑时省略字段会保留原值，传 `""` 或 `[]` 可分别清空详情或附件。传入附件列表时，以此替换任务的全部附件。
 
 任务树最多三层。新建子任务或更换上级时，`parent_id` 指向进行中的一级或二级任务，从该上级到根任务的整条路径均须进行中。移动任务时，其下已有子任务也须能放入这三层。周计划中新建任务使用同一规则。
 
@@ -42,7 +44,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | `report.archive` | `period, day`，可选 `markdown, title, request_id` | 保存并返回快照 `id, period, start, end, title, markdown, created_at`。省略正文会生成规则报告。重试同一归档请求时沿用 `request_id`。 |
 | `report.list` | `period, day` | `archives` 含该报告周期内的已保存版本。 |
 | `report.snapshot` | `id` | 该版本保存时的正文与日期范围。 |
-| `POST /api/upload?name=<编码后的文件名>` | 文件原始字节。可指定文件 MIME 类型。 | HTTP 201，返回 `id, name`。单个文件最大 32 MiB。归档到进展时把返回的对象放入 `attachments`。文件上传与进展确认是两个步骤。 |
+| `POST /api/upload?name=<编码后的文件名>` | 文件原始字节。可指定文件 MIME 类型。 | HTTP 201，返回 `id, name`。单个文件最大 32 MiB。把返回的对象放入任务或进展的 `attachments`，保存记录后即可按文件名下载。 |
 | `GET /files/<文件ID>` | 文件 ID | 常用栅格图片在浏览器内显示，其他文件提供下载。模型通过工作记录获得文字上下文，上传的文件内容留在本机。 |
 
 ## 助手对话与操作卡
@@ -68,12 +70,12 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | 助手动作 | 接受的参数与用途 |
 | --- | --- |
 | `work.record` | 传 `title`（实际进展）及 `task_id`（已有）或 `task_title`（新建）之一。可传 `day, detail, plan_id, task_kind, complete_task, attachments, is_key`。新任务默认短期，`task_kind` 只用于新任务。按工作日期复用该任务当周的计划记录，未选入时在确认卡列出加入周计划。附件取自本次上传。用户明确完成短期或长期任务本身时可设 `complete_task:true`。确认后在一次事务中保存并返回 `task_id, plan_id, entry_id`。 |
-| `task.list` | 可按 `id, query, parent_id, status, kind, pinned` 查询。 |
+| `task.list` | 可按 `id, query, parent_id, status, kind, pinned` 查询。按 ID 或关键词查询时，结果也会列出任务详情和关联的文件名。 |
 | `plan.list` | 可按 `id, query, task_id, week, status` 查询。按列表查询时默认本周。 |
 | `entry.list` | 可按 `id, query, task_id, plan_id, day, is_key` 查询。`query` 匹配标题或正文。默认覆盖所有工作日期。 |
 | `day.list` | 用 `day` 查询某天的标记，或用 `week` 查询指定工作周的标记。默认查询当前对话日期所在周。 |
 | `day.mark` | 用 `day, kind` 预览设置、切换或撤销日期标记。确认后保存，参数与同名 HTTP 动作一致。 |
-| `task.save, task.status, task.pin` | 使用前面列出的业务字段。设置任务状态时只传 `id, status`。服务端记录卡片生成时的对象状态，不需要模型传 `expected_updated_at`。 |
+| `task.save, task.status, task.pin` | 使用前面列出的业务字段。`task.save` 可设置任务详情，当前消息上传的文件会追加到任务附件。设置任务状态时只传 `id, status`。服务端记录卡片生成时的对象状态，不需要模型传 `expected_updated_at`。 |
 | `plan.save` | 已有任务用 `task_id`。新建任务用 `new_task`，在已有父任务下创建时填 `new_task.parent_id`。同时新建父、子任务并将子任务加入周计划时，传 `new_parent`、`new_task` 和所选周的 `week`。例如 `{"new_parent":{"title":"月末结账"},"new_task":{"title":"复核发票"},"week":"2026-11-30"}`。确认这张卡后，服务在一次事务中完成三步；结果中 `parent_id` 为父任务、`task_id` 为子任务、`id` 为周计划记录。 |
 | `entry.save` | 可用 `id, task_id, plan_id, day, title, detail, is_key`，新进展必须关联周计划任务，并提供工作日与标题。服务端从聊天请求附加已上传文件引用，修订时将其与原附件去重合并。 |
 | `report.get, report.list, report.snapshot` | 指定报告周期和日期，或提供已归档快照的 ID。 |
