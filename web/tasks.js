@@ -40,8 +40,9 @@ function statusBadge(status) {
 function allowedStatuses(task) {
   return ['ongoing','recurring'].includes(task?.kind) ? ['active','paused','dropped'] : Object.keys(STATUS);
 }
-function statusSelect(task) {
-  return '<label class="tw-statusmenu tw-status-'+esc(task.status)+'"><i></i><select aria-label="更改「'+esc(task.title)+'」的状态" data-tw-change="task-status" data-id="'+esc(task.id)+'">'+allowedStatuses(task).map(k=>option(k,STATUS[k],task.status)).join('')+'</select>'+icon('down')+'</label>';
+function statusSelect(task,pendingStatus) {
+  const status=pendingStatus||task.status;
+  return '<label class="tw-statusmenu tw-status-'+esc(status)+'"><i></i><select aria-label="更改「'+esc(task.title)+'」的状态" data-tw-change="task-status" data-id="'+esc(task.id)+'"'+(pendingStatus?' disabled':'')+'>'+allowedStatuses(task).map(k=>option(k,STATUS[k],status)).join('')+'</select>'+icon('down')+'</label>';
 }
 function button(action, label, glyph, primary=false, extra='') {
   return '<button type="button" class="tw-btn'+(primary?' tw-primary':'')+'" data-tw="'+action+'" '+extra+'>'+(glyph?icon(glyph):'')+esc(label)+'</button>';
@@ -101,9 +102,23 @@ function taskOrder(tasks, compare=libraryOrder) {
   ordered.forEach(t=>visit(t,0));
   return rows;
 }
+function includeTaskAncestors(ordered,ids) {
+  // Children precede their parents when walking the task order backwards.
+  for(let i=ordered.length-1;i>=0;i--){
+    const {task,depth}=ordered[i];
+    if(depth && ids.has(task.id))ids.add(task.parent_id);
+  }
+}
 function taskChoices(tasks,selected,include=()=>true) {
-  return taskOrder(tasks,(a,b)=>a.title.localeCompare(b.title,'zh-CN')).filter(({task})=>include(task))
-    .map(({task,path})=>option(task.id,path,selected)).join('');
+  const ordered=taskOrder(tasks,(a,b)=>a.title.localeCompare(b.title,'zh-CN'));
+  const eligible=new Set(tasks.filter(include).map(task=>task.id));
+  const visible=new Set(eligible);
+  includeTaskAncestors(ordered,visible);
+  return ordered.filter(({task})=>visible.has(task.id)).map(({task,depth})=>{
+    const label=(depth?'　'.repeat(depth)+'↳ ':'')+task.title;
+    return eligible.has(task.id)?option(task.id,label,selected)
+      :'<option value="" disabled>'+esc(label)+'</option>';
+  }).join('');
 }
 
 function canAddChild(task,byId) {
@@ -227,23 +242,44 @@ function taskDetail(ctx,task,period,byId,sources) {
 
 const emptyPlan = () => blank('本周还没有计划任务','选择进行中的任务或子任务，也可以新建任务加入本周计划。');
 
-export function renderPlan(ctx) {
-  const {tasks,plans,entries}=data(ctx), week=selectedWeek(ctx);
-  const start=clampDay(week), end=clampDay(shiftDay(week,6));
+function weeklyTaskList(ctx,week,pendingStatuses=new Map()) {
+  const {tasks,plans,entries}=data(ctx);
+  const weekly=plans.filter(plan=>plan.week===week);
+  if(!weekly.length)return emptyPlan();
   const progressCounts=new Map();
   for(const entry of entries)progressCounts.set(entry.plan_id,(progressCounts.get(entry.plan_id)||0)+1);
   const byId=new Map(tasks.map(task=>[task.id,task]));
-  const rows=plans.filter(plan=>plan.week===week).map(plan=>{
-    const title=taskPath(byId,plan.task_id)||plan.title;
-    return '<li>'+itemButton('goto-task',title,plan.task_id)+
+  const branches=new Map(), roots=[];
+  function branchFor(task) {
+    if(branches.has(task.id))return branches.get(task.id);
+    const branch={task,children:[]};
+    branches.set(task.id,branch);
+    const parent=byId.get(task.parent_id);
+    const siblings=parent?branchFor(parent).children:roots;
+    siblings.push(branch);
+    return branch;
+  }
+  for(const plan of weekly)branchFor(byId.get(plan.task_id)).plan=plan;
+
+  function renderBranch({task,plan,children}) {
+    const row=plan?'<div class="tw-plan-row">'+itemButton('goto-task',task.title,task.id)+
       '<span class="tw-plan-count">'+(progressCounts.get(plan.id)||0)+' 条进展</span>'+
-      statusSelect(byId.get(plan.task_id))+
-      button('new-plan-entry','新增进展','plus',false,'data-id="'+esc(plan.task_id)+'" aria-haspopup="dialog" aria-label="为「'+esc(title)+'」新增进展"')+'</li>';
-  }).join('');
+      statusSelect(task,pendingStatuses.get(task.id))+
+      button('new-plan-entry','新增进展','plus',false,'data-id="'+esc(task.id)+'" aria-haspopup="dialog" aria-label="为「'+esc(task.title)+'」新增进展"')+'</div>':
+      '<div class="tw-plan-parent">'+icon('archive')+esc(task.title)+'</div>';
+    const group=children.length?'<ul class="tw-plan-children" aria-label="'+esc(task.title)+'的子任务">'+children.map(renderBranch).join('')+'</ul>':'';
+    return '<li>'+row+group+'</li>';
+  }
+  return '<ul class="tw-plan-list">'+roots.map(renderBranch).join('')+'</ul>';
+}
+
+export function renderPlan(ctx) {
+  const week=selectedWeek(ctx);
+  const start=clampDay(week), end=clampDay(shiftDay(week,6));
   return '<section class="tw-page"><div class="tw-page-head"><div><h1>周计划</h1><p>'+esc(start+' — '+end)+'</p></div>'+
     button('new-plan','添加周计划','plus',true)+'</div>'+
     '<div class="tw-plan-bar">'+button('prev-week','上一周','',false,start===MIN_DAY?'disabled':'')+'<input type="date" id="tw-plan-week" '+dateBounds+' aria-label="选择工作周" value="'+esc(start)+'">'+button('next-week','下一周','',false,end===MAX_DAY?'disabled':'')+itemButton('this-week','本周','')+'</div>'+
-    (rows?'<ul class="tw-plan-list">'+rows+'</ul>':emptyPlan())+'</section>';
+    '<div class="tw-plan-content">'+weeklyTaskList(ctx,week)+'</div></section>';
 }
 
 function data(ctx) { return ctx.state; }
@@ -567,9 +603,7 @@ export function bindTasks(ctx) {
       if(updateLibrary){
         updateLibrary(task,calendarChanged);
       }else if(calendarChanged && !saved.plans.some(p=>p.week===selectedWeek(ctx))){
-        const list=control.closest('ul');
-        control.closest('li').remove();
-        if(!list.children.length)list.outerHTML=emptyPlan();
+        page.querySelector('.tw-plan-content').innerHTML=weeklyTaskList(ctx,selectedWeek(ctx),pendingStatuses);
       }
       ctx.toast('状态已更新');
     }catch(error){ctx.toast(message(error));}
@@ -679,13 +713,7 @@ function bindLibrary(ctx,page,pendingStatuses) {
       && path.toLowerCase().includes(term) && (!filters.kind||task.kind===filters.kind)
       && (!filters.status||task.status===filters.status));
     visibleIds=new Set(matches.map(({task})=>task.id));
-    if(period.year){
-      // Visit children before parents to include each matching path up to its root.
-      for(let i=ordered.length-1;i>=0;i--){
-        const {task,depth}=ordered[i];
-        if(depth && visibleIds.has(task.id))visibleIds.add(task.parent_id);
-      }
-    }
+    if(period.year)includeTaskAncestors(ordered,visibleIds);
     results.hidden=!Object.values(filters).some(Boolean);
     count.textContent='找到 '+matches.length+' 项任务';
     drawList();
