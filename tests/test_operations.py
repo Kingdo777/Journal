@@ -84,6 +84,22 @@ class OperationTests(unittest.TestCase):
         ops.execute(self.db, self.proposal("task.pin", id=task, pinned=False)["token"])
         self.assertNotIn(task, chat(query)["reply"])
 
+    def test_pin_requires_root_in_chat_and_after_reparenting(self):
+        root = domain.command(self.db, "task.save", {"title": "月报"})["id"]
+        task = domain.command(self.db, "task.save", {"title": "账目复核"})["id"]
+        self.configure_chat_for_commands()
+        ops.execute(self.db, self.proposal("task.pin", id=task, pinned=True)["token"])
+        move = self.proposal("task.save", id=task, parent_id=root)
+        self.assertIn("取消置顶", move["summary"])
+        ops.execute(self.db, move["token"])
+        self.assertNotIn(task, ops.prepare(self.db, "task.list", {"pinned": True})["reply"])
+
+        command = "操作 task.pin " + json.dumps({"id":task, "pinned":True})
+        reply = assistant_service.dispatch(self.db, "assistant.chat", {"message":command})
+        self.assertEqual(reply["intent"], "clarify")
+        self.assertIn("一级任务", reply["reply"])
+        self.assertNotIn("operation", reply)
+
     def test_key_entry_chat_create_edit_query_and_legacy_confirm(self):
         self.configure_chat_for_commands()
         def chat(text, **params):

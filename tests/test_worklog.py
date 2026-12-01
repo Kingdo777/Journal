@@ -50,27 +50,60 @@ class WorklogTests(unittest.TestCase):
     def test_task_pin_preserves_hierarchy_versions_and_progress(self):
         parent = self.task()
         child = self.task("验收", parent_id=parent)
+        grandchild = self.task("验收清单", parent_id=child)
         before = self.state()
-        old = next(t for t in before["tasks"] if t["id"] == child)
+        old = next(t for t in before["tasks"] if t["id"] == parent)
         self.assertIs(old["pinned"], False)
-        pinned = self.command("task.pin", id=child, pinned=True, expected_updated_at=old["updated_at"])
+        for nested in (child, grandchild):
+            with self.subTest(task=nested), self.assertRaisesRegex(ValueError, "只有一级任务可以置顶"):
+                self.command("task.pin", id=nested, pinned=True)
+        pinned = self.command("task.pin", id=parent, pinned=True, expected_updated_at=old["updated_at"])
         self.assertNotEqual(pinned["updated_at"], old["updated_at"])
-        self.assertEqual(self.command("task.pin", id=child, pinned=True), pinned)
+        self.assertEqual(self.command("task.pin", id=parent, pinned=True), pinned)
         with self.assertRaisesRegex(ValueError, "已被更新"):
-            self.command("task.pin", id=child, pinned=False, expected_updated_at=old["updated_at"])
+            self.command("task.pin", id=parent, pinned=False, expected_updated_at=old["updated_at"])
         for value in ("false", 1, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                self.command("task.pin", id=child, pinned=value)
-        self.command("task.save", id=child, title="已核对", expected_updated_at=pinned["updated_at"])
+                self.command("task.pin", id=parent, pinned=value)
+        self.command("task.save", id=parent, title="已核对", expected_updated_at=pinned["updated_at"])
         state = self.state()
-        edited = next(t for t in state["tasks"] if t["id"] == child)
+        edited = next(t for t in state["tasks"] if t["id"] == parent)
         self.assertIs(edited["pinned"], True)
-        self.assertEqual(edited["parent_id"], parent)
-        self.assertIs(next(t for t in state["tasks"] if t["id"] == parent)["pinned"], False)
+        self.assertEqual(next(t for t in state["tasks"] if t["id"] == child)["parent_id"], parent)
         for key in ("events", "entries", "plans"):
             self.assertEqual(state[key], before[key])
-        self.command("task.pin", id=child, pinned=False, expected_updated_at=edited["updated_at"])
+        self.command("task.pin", id=parent, pinned=False, expected_updated_at=edited["updated_at"])
         self.assertFalse(any(t["pinned"] for t in self.state()["tasks"]))
+
+    def test_moving_pinned_root_under_another_task_clears_its_pin(self):
+        root = self.task()
+        other = self.task("验收")
+        self.command("task.pin", id=root, pinned=True)
+        self.command("task.pin", id=other, pinned=True)
+        self.command("task.save", id=other, parent_id=root)
+        self.assertEqual([t["id"] for t in self.state()["tasks"] if t["pinned"]], [root])
+        self.command("task.save", id=other, parent_id=None)
+        self.assertEqual([t["id"] for t in self.state()["tasks"] if t["pinned"]], [root])
+        self.assertTrue(self.command("task.pin", id=other, pinned=True)["pinned"])
+
+    def test_migration_removes_only_legacy_subtask_pins_once(self):
+        root = self.task()
+        child = self.task("验收", parent_id=root)
+        self.task("复核", parent_id=child)
+        self.db.execute("UPDATE tasks SET pinned=1")
+        before = {t["id"]: t for t in self.state()["tasks"]}
+        domain.init(self.db)
+        migrated = self.state()["tasks"]
+        for task in migrated:
+            old = before[task["id"]]
+            if task["id"] == root:
+                self.assertEqual(task, old)
+            else:
+                self.assertIs(task["pinned"], False)
+                self.assertGreater(task["updated_at"], old["updated_at"])
+                self.assertEqual(task, {**old, "pinned": False, "updated_at": task["updated_at"]})
+        domain.init(self.db)
+        self.assertEqual(self.state()["tasks"], migrated)
 
     def test_task_metadata_migrates_existing_tasks_once(self):
         self.db.execute("DROP TABLE tasks")

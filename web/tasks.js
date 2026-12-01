@@ -80,7 +80,8 @@ function descendants(tasks, id) {
   return result;
 }
 function libraryOrder(a,b) {
-  return Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || b.created_at.localeCompare(a.created_at);
+  const aPinned=!a.parent_id && a.pinned, bPinned=!b.parent_id && b.pinned;
+  return Number(Boolean(bPinned))-Number(Boolean(aPinned)) || b.created_at.localeCompare(a.created_at);
 }
 function taskOrder(tasks, compare=libraryOrder) {
   const rows=[], seen=new Set(), ordered=tasks.slice().sort(compare);
@@ -136,7 +137,7 @@ function taskListHTML(ordered,included,collapsedMatches,pendingPins) {
     const select='<button type="button" class="tw-tree-row" data-id="'+id+'" title="'+esc(path)+'">'+
       icon(depth?'branch':'archive')+'<span class="tw-row-copy"><strong>'+title+'</strong><small>'+esc(meta)+'</small></span>'+statusBadge(task.status)+'</button>';
     const pinLabel=(task.pinned?'取消置顶':'置顶')+'「'+title+'」';
-    const pin='<button type="button" class="tw-pin-toggle" data-pin="'+id+'" aria-pressed="'+Boolean(task.pinned)+'" title="'+pinLabel+'" aria-label="'+pinLabel+'"'+(pendingPins.has(task.id)?' disabled':'')+'>'+icon('pin')+'</button>';
+    const pin=task.parent_id?'':'<button type="button" class="tw-pin-toggle" data-pin="'+id+'" aria-pressed="'+Boolean(task.pinned)+'" title="'+pinLabel+'" aria-label="'+pinLabel+'"'+(pendingPins.has(task.id)?' disabled':'')+'>'+icon('pin')+'</button>';
     const group=children.length?'<div class="tw-tree-children" id="'+groupId+'"'+(expanded?'':' hidden')+'>'+children.map(child=>branch(child,level+1)).join('')+'</div>':'';
     return '<div class="tw-branch"><div class="tw-branch-head" style="--level:'+Math.min(4,level)+'">'+toggle+select+pin+'</div>'+group+'</div>';
   }
@@ -702,8 +703,8 @@ function bindLibrary(ctx,page,pendingStatuses) {
   list.onclick=async event=>{
     const pin=event.target.closest('.tw-pin-toggle');
     if(pin){
-      const task=ctx.state.tasks.find(task=>task.id===pin.dataset.pin);
-      if(pendingPins.has(task.id))return;
+      const task=byId.get(pin.dataset.pin);
+      if(!task || task.parent_id || pendingPins.has(task.id))return;
       pendingPins.add(task.id);
       pin.disabled=true;
       try{

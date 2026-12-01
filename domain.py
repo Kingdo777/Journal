@@ -63,6 +63,9 @@ def _init_schema(db):
     task_columns = {column[1] for column in db.execute("PRAGMA table_info(tasks)")}
     if "pinned" not in task_columns:
         db.execute("ALTER TABLE tasks ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))")
+    legacy_pins = db.execute("SELECT id, updated_at FROM tasks WHERE parent_id IS NOT NULL AND pinned=1").fetchall()
+    db.executemany("UPDATE tasks SET pinned=0, updated_at=? WHERE id=?",
+                   ((_now(stamp), task_id) for task_id, stamp in legacy_pins))
     if "detail" not in task_columns:
         db.execute("ALTER TABLE tasks ADD COLUMN detail TEXT NOT NULL DEFAULT ''")
     if "attachments" not in task_columns:
@@ -240,7 +243,7 @@ def _save_task(db, data):
     stamp = _now(old.get("updated_at"))
     new = dict(id=task_id, title=_text(values.get("title"), "任务名称"), kind=kind,
                status=_status(values.get("status", "active"), kind), parent_id=parent,
-               due=due,
+               due=due, pinned=old.get("pinned", 0) if parent is None else 0,
                repeat_days=interval, anchor=anchor, auto_plan=int(auto),
                created_at=old.get("created_at", stamp), updated_at=stamp)
     if "detail" in data:
@@ -287,6 +290,8 @@ def _pin_task(db, data):
         raise ValueError("置顶须为布尔值")
     task = _one(db, "tasks", data.get("id"), "任务")
     _check_version(task, data)
+    if pinned and task["parent_id"] is not None:
+        raise ValueError("只有一级任务可以置顶")
     stamp = task["updated_at"]
     if bool(task["pinned"]) != pinned:
         stamp = _now(stamp)

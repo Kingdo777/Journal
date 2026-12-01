@@ -397,6 +397,8 @@ def _summary(action, p, refs):
             value = "清除"
         label = "任务详情" if action == "task.save" and field == "detail" else LABELS[field]
         lines.append(f"{label}：{value}")
+    if action == "task.save" and p.get("parent_id") and refs.get("id", {}).get("pinned"):
+        lines.append("移为子任务后会自动取消置顶")
     if "membership" in refs and refs["membership"] is None:
         lines.append("将该任务加入工作日期所在周的计划")
     if action == "collector.run":

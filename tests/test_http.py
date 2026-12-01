@@ -185,7 +185,9 @@ class HttpIntegrationTests(unittest.TestCase):
             "attachments": [{"id": file["id"], "name": "错误文件名"}, file["id"]]}})
         task_id = result["task_id"]
         self.call("task.save", {"id": task_id, "title": "交付验收"})
-        self.call("task.pin", {"id": task_id, "pinned": True})
+        code, error = http("POST", "/api/task.pin", {"id": task_id, "pinned": True})
+        self.assertEqual(code, 400)
+        self.assertIn("一级任务", error["error"])
         self.call("task.status", {"id": task_id, "status": "done"})
         self.assertEqual(http("POST", "/api/task.save", {"id":task_id, "detail":"更改", "attachments":["missing"]})[0], 400)
         state = self.call("state", {"day": day})
