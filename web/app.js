@@ -1,4 +1,4 @@
-import {renderTasks, renderPlan, bindTasks, openEntry, taskTimes, weeklyTaskTree, renderTaskTree} from './tasks.js';
+import {renderTasks, renderPlan, bindTasks, openPlan, openEntry, taskTimes, weeklyTaskTree, renderTaskTree} from './tasks.js';
 import {escapeHTML as esc, linkifyText} from './text-links.js';
 import {renderReport, bindReport} from './reports.js';
 import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant} from './assistant.js';
@@ -8,7 +8,6 @@ const paths = {
   folder:'<path d="M3 7V5h7l2 2h9v12H3z"/>',
   home:'<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/>',
   tasks:'<path d="m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"/>',
-  plan:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-14 5 2 2 4-4"/>',
   reports:'<path d="M6 3h9l3 3v15H6zM14 3v4h4M9 11h6m-6 4h6"/>',
   settings:'<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/>',
   spark:'<path d="m12 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2zM18 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/>',
@@ -94,7 +93,7 @@ function go(page,opts={}){
 }
 function hrefTask(id,day,focus){return nav('task',{id,day,focus});}
 function navbar(){
-  const groups={'assistant-nav':['assistant'],'primary-nav':['home','tasks','plan','reports'],'settings-nav':['settings']};
+  const groups={'assistant-nav':['assistant'],'primary-nav':['home','tasks','reports'],'settings-nav':['settings']};
   for(const[id,pages]of Object.entries(groups)){
     document.getElementById(id).innerHTML=pages.map(k=>'<a class="nav-item" data-page="'+k+'" href="'+nav(k)+'">'+icon(k==='assistant'?'spark':k)+'<span>'+labels[k]+'</span></a>').join('');
   }
@@ -211,7 +210,6 @@ function weekDayCard(ctx,overview,day){
 function home(ctx,overview){
   const {monday,start,end,weekly,byPlan,planNumbers}=overview;
   const ranges='<div class="range-control"><button type="button" data-week="-1" aria-label="上一周"'+(start===MIN_DAY?' disabled':'')+'>'+icon('back')+'</button><button type="button" data-week="0">本周</button><button type="button" data-week="1" aria-label="下一周"'+(end===MAX_DAY?' disabled':'')+'>'+icon('next')+'</button></div>';
-  const planUrl=nav('plan',{day:ctx.day});
   const list=renderTaskTree(overview.tree,({task,plan:p,children})=>{
     if(!p)return '<div class="goal-parent"><strong>'+icon('folder')+esc(task.title)+'</strong>'+taskTimes(task)+'</div>';
     const rows=(byPlan.get(p.id)||[]).map(entry=>{
@@ -237,12 +235,13 @@ function home(ctx,overview){
   const days=weekDates.map(day=>weekDayCard(ctx,overview,day)).join('');
   const endYear=start.slice(0,4)===end.slice(0,4)?'':end.slice(0,4)+' 年 ';
   return '<div class="home-head"><div><h1>本周总览</h1><p class="home-range">'+start.slice(0,4)+' 年 · '+dateLabel(start)+' — '+endYear+dateLabel(end)+'</p></div>'+ranges+'</div>'+
-    '<div class="home-grid"><section class="home-card"><div class="home-card-head"><h2>本周计划</h2><a href="'+planUrl+'">进入周计划</a></div>'+
+    '<div class="home-grid"><section class="home-card"><div class="home-card-head"><h2>本周计划</h2><button type="button" class="btn primary" id="home-add-task" aria-haspopup="dialog">添加任务</button></div>'+
     (weekly.length?'<div class="goal-head"><span>任务截止日</span><span>状态</span></div>'+list:empty('本周尚未安排任务。'))+'</section>'+
     '<section class="home-card week-journal"><div class="home-card-head"><h2>每日进展</h2><a href="'+nav('day',{day:ctx.day})+'">查看日报</a></div>'+
     '<div class="week-days">'+days+'</div></section></div>';
 }
-function bindHome(overview){
+function bindHome(ctx,overview){
+  view.querySelector('#home-add-task').onclick=()=>openPlan(ctx);
   view.querySelectorAll('[data-week]').forEach(button=>button.onclick=()=>{
     const delta=Number(button.dataset.week);
     go('home',delta?{day:clampDay(shift(overview.monday,delta*7))}:{});
@@ -273,7 +272,7 @@ async function refresh(){
     if(periods.includes(r.page))await bindReport(ctx);
     if(r.page==='settings')await bindSettings(ctx);
     if(overview){
-      bindHome(overview);
+      bindHome(ctx,overview);
       // Move the today marker (and the default week) at midnight in Shanghai.
       const dayMs=24*60*60*1000;
       const elapsed=(Date.now()+8*60*60*1000)%dayMs;

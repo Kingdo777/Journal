@@ -530,7 +530,7 @@ export function openPlan(ctx) {
     selectField('kind','任务类型',Object.entries(KINDS).map(([k,v])=>option(k,v,'short')).join(''))+
     parentFields()+attachmentField()+'</fieldset>';
   const clientToken=submissionToken();
-  const {form,closed}=formDialog(hasChoices?'添加周计划':'新建任务并加入周计划',mode+select+create,'加入周计划',async f=>{
+  const {form,closed}=formDialog(hasChoices?'添加任务':'新建任务并加入周计划',mode+select+create,'加入周计划',async f=>{
     const el=f.elements;
     const payload={week};
     if(hasChoices&&el.mode.value==='existing'){
