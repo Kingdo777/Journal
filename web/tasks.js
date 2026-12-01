@@ -55,10 +55,10 @@ function blank(title, detail, action='') {
 function sections(items) {
   return items.map(item=>'<span class="tw-meta-item">'+esc(item)+'</span>').join('');
 }
-function taskPath(byId,id) {
+function taskPath(byId,id,stopAt=null) {
   const labels=[], seen=new Set();
   let current = byId.get(id);
-  while(current&&!seen.has(current.id)) {
+  while(current && current.id!==stopAt && !seen.has(current.id)) {
     labels.unshift(current.title); seen.add(current.id);
     current = byId.get(current.parent_id);
   }
@@ -171,24 +171,29 @@ function timelineDate(day, showYear) {
   const year=showYear?'<small>'+esc(day.slice(0,4))+'</small>':'';
   return '<time datetime="'+esc(day)+'" title="'+esc(day)+'">'+year+esc(shortDate(day))+'</time>';
 }
-function timelineNode(ctx,entry,dateLabel) {
+function timelineNode(ctx,entry,dateLabel,source) {
   const files=fileLinks(ctx,entry.attachments);
   const details='<div class="tw-detail-text">'+esc(entry.detail||entry.title)+'</div>'+
     (files?'<div class="tw-files">'+files+'</div>':'')+
     '<div class="tw-node-actions">'+itemButton('edit-entry','编辑',entry.id)+itemButton('edit-entry-ai','AI 编辑',entry.id)+'</div>';
   const nodeClass=entry.is_key?' tw-key-node':' tw-ordinary-node';
   const tag=entry.is_key?'<span class="entry-key-tag">关键进展</span>':'';
-  const open=entry.is_key?'':' open';
-  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail"'+open+' data-key="'+esc(entry.id)+'"><summary><span><strong>'+tag+esc(entry.title)+'</strong></span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
+  const sourceTag=source?'<span class="tw-entry-source">'+icon('branch')+esc(source)+'</span>':'';
+  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail" data-key="'+esc(entry.id)+'"><summary><span class="tw-entry-summary"><strong>'+tag+esc(entry.title)+'</strong>'+sourceTag+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
 }
 
 let previousTask;
 let keyOnly=false;
 
-function progressFeed(ctx, ids, period, dayFilter='') {
+function progressFeed(ctx,sources,period,dayFilter='',selectedIds=null) {
   const {plans,entries}=data(ctx);
-  const planIds=new Set(plans.filter(plan=>ids.has(plan.task_id)).map(plan=>plan.id));
-  const items=entries.filter(entry=>planIds.has(entry.plan_id)
+  const sourceByPlan=new Map();
+  for(const plan of plans){
+    if(sources.has(plan.task_id) && (!selectedIds || selectedIds.has(plan.task_id))){
+      sourceByPlan.set(plan.id,sources.get(plan.task_id));
+    }
+  }
+  const items=entries.filter(entry=>sourceByPlan.has(entry.plan_id)
     && (!dayFilter || entry.day===dayFilter)
     && (!period.startDay || entry.day>=period.startDay)
     && (!period.endDay || entry.day<=period.endDay));
@@ -203,21 +208,20 @@ function progressFeed(ctx, ids, period, dayFilter='') {
   const rows=visible.map((entry,index)=>{
     const prior=visible[index-1]?.day;
     const label=entry.day===prior?'':timelineDate(entry.day,entry.day.slice(0,4)!==prior?.slice(0,4));
-    return timelineNode(ctx,entry,label);
+    return timelineNode(ctx,entry,label,sourceByPlan.get(entry.plan_id));
   });
   return '<div class="tw-stream">'+rows.join('')+'</div>';
 }
-function taskDetail(ctx,task,period,byId) {
+function taskDetail(ctx,task,period,byId,sources) {
   const {tasks}=data(ctx);
   if(previousTask!==task.id){keyOnly=false;previousTask=task.id;}
-  const children=descendants(tasks,task.id); children.delete(task.id);
   const files=fileLinks(ctx,task.attachments,true);
   const info=task.detail||files?'<section class="tw-task-info"><h3>'+(task.detail?'任务详情':'任务附件')+'</h3>'+
     (task.detail?'<p class="tw-detail-text">'+esc(task.detail)+'</p>':'')+
     (files?'<div class="tw-files">'+files+'</div>':'')+'</section>':'';
   return '<div class="tw-page-head"><div><div class="tw-title-line"><h2>'+esc(task.title)+'</h2>'+statusSelect(task)+'</div><div class="tw-detail-meta">'+sections([KINDS[task.kind],...(task.due?['截止 '+task.due]:[]),...(task.parent_id?['上级 · '+taskPath(byId,task.parent_id)]:[]),...(task.kind==='recurring'&&task.repeat_days?['每 '+task.repeat_days+' 天一次']:[])])+'</div></div><div class="tw-actions">'+button('ai','AI 记录','ai',false,'data-id="'+esc(task.id)+'"')+button('new-entry','添加进展','plus',true,'data-id="'+esc(task.id)+'"')+'</div></div>'+
     info+'<div class="tw-timeline-top"><h2>进展时间线</h2><div class="tw-inline">'+itemButton('edit-task','任务设置',task.id)+itemButton('edit-task-ai','用 AI 编辑任务',task.id)+itemButton('new-child','添加子任务',task.id)+'</div></div>'+
-    '<div class="tw-listtools tw-filters"><button type="button" id="tw-key-only" class="tw-btn" aria-pressed="'+keyOnly+'" aria-controls="tw-feed">'+icon('filter')+'仅看关键进展</button>'+(children.size?'<select id="tw-subtask" aria-label="筛选子任务">'+option('','任务及全部子任务','')+tasks.filter(t=>children.has(t.id)).map(t=>option(t.id,taskPath(byId,t.id))).join('')+'</select>':'')+'<label class="tw-date-filter">'+icon('calendar')+'<input type="date" id="tw-filter-day" min="'+(period.startDay||MIN_DAY)+'" max="'+(period.endDay||MAX_DAY)+'" aria-label="按工作日期定位"></label><button type="button" id="tw-clear-day" class="tw-link" hidden>清除筛选</button></div><div id="tw-feed">'+progressFeed(ctx,descendants(tasks,task.id),period)+'</div>';
+    '<div class="tw-listtools tw-filters"><button type="button" id="tw-key-only" class="tw-btn" aria-pressed="'+keyOnly+'" aria-controls="tw-feed">'+icon('filter')+'仅看关键进展</button>'+(sources.size>1?'<select id="tw-subtask" aria-label="筛选子任务">'+option('','任务及全部子任务','')+tasks.filter(t=>t.id!==task.id && sources.has(t.id)).map(t=>option(t.id,sources.get(t.id))).join('')+'</select>':'')+'<label class="tw-date-filter">'+icon('calendar')+'<input type="date" id="tw-filter-day" min="'+(period.startDay||MIN_DAY)+'" max="'+(period.endDay||MAX_DAY)+'" aria-label="按工作日期定位"></label><button type="button" id="tw-clear-day" class="tw-link" hidden>清除筛选</button></div><div id="tw-feed">'+progressFeed(ctx,sources,period)+'</div>';
 }
 
 const emptyPlan = () => blank('本周还没有计划任务','选择进行中的任务或子任务，也可以新建任务加入本周计划。');
@@ -597,14 +601,20 @@ function bindLibrary(ctx,page,pendingStatuses) {
     current=task;
     updateTimeline=null;
     if(task){
-      content.innerHTML=taskDetail(ctx,task,period,byId);
+      const ids=descendants(ctx.state.tasks,task.id);
+      const sources=new Map();
+      for(const id of ids){
+        const path=taskPath(byId,id,task.id);
+        sources.set(id,path || (ids.size>1?'本任务':''));
+      }
+      content.innerHTML=taskDetail(ctx,task,period,byId,sources);
       updateChildAction();
       if(pendingStatuses.has(task.id)){
         const control=content.querySelector('[data-tw-change="task-status"]');
         control.value=pendingStatuses.get(task.id);
         control.disabled=true;
       }
-      updateTimeline=bindTimeline(ctx,content,task,period);
+      updateTimeline=bindTimeline(ctx,content,sources,period);
     }else if(!ctx.state.tasks.length){
       content.innerHTML=blank('建立你的第一项任务','创建任务或子任务后，可将它加入周计划。');
     }else{
@@ -761,12 +771,13 @@ function bindLibrary(ctx,page,pendingStatuses) {
   };
 }
 
-function bindTimeline(ctx,content,task,period) {
+function bindTimeline(ctx,content,sources,period) {
   const date=content.querySelector('#tw-filter-day'), sub=content.querySelector('#tw-subtask');
   const reset=content.querySelector('#tw-clear-day'), toggle=content.querySelector('#tw-key-only');
   const update=()=>{
     const day=inRange(date.value)?date.value:'';
-    content.querySelector('#tw-feed').innerHTML=progressFeed(ctx,descendants(ctx.state.tasks,sub?.value||task.id),period,day);
+    const selectedIds=sub?.value?descendants(ctx.state.tasks,sub.value):null;
+    content.querySelector('#tw-feed').innerHTML=progressFeed(ctx,sources,period,day,selectedIds);
     reset.hidden=!(sub?.value||date.value);
   };
   toggle.onclick=()=>{keyOnly=!keyOnly;toggle.setAttribute('aria-pressed',String(keyOnly));update();};
