@@ -169,6 +169,29 @@ class WorklogTests(unittest.TestCase):
         self.assertEqual([p["occurrences"] for p in scheduled], [["2036-12-31"]])
         self.assertEqual(reports.build(self.db, "year", "2036-12-31")["upcoming"], [])
 
+    def test_completion_time_tracks_the_current_done_transition(self):
+        saved = self.command("task.save", title="发布", status="done")
+        task_id, first = saved["id"], saved["updated_at"]
+
+        def task():
+            return self.state()["tasks"][0]
+
+        self.assertEqual((task()["created_at"], task()["completed_at"]), (first, first))
+        self.command("task.save", id=task_id, detail="补充验收说明")
+        self.assertEqual(task()["completed_at"], first)
+        self.command("task.status", id=task_id, status="active")
+        self.assertIsNone(task()["completed_at"])
+        last = self.command("task.status", id=task_id, status="done")["updated_at"]
+        self.assertGreater(last, first)
+        self.command("task.pin", id=task_id, pinned=True)
+        self.assertEqual((task()["created_at"], task()["completed_at"]), (first, last))
+
+        # A historical task may lack its final status event, or its entire history.
+        self.db.execute("DELETE FROM events WHERE created_at=?", (last,))
+        self.assertIsNone(task()["completed_at"])
+        self.db.execute("DELETE FROM events")
+        self.assertIsNone(task()["completed_at"])
+
     def test_reopen_keeps_task_identity_and_respects_task_kind(self):
         task = self.task()
         for status in ["done", "active", "dropped", "paused", "active"]:

@@ -577,17 +577,21 @@ def _state(db, day):
     day = work_date(day)
     _sync(db)
     tasks = [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY created_at")]
+    events = [dict(row) for row in db.execute("SELECT * FROM events ORDER BY created_at DESC, rowid DESC")]
+    latest_events = {event["task_id"]: event for event in reversed(events)}
     for task in tasks:
         task["auto_plan"] = bool(task["auto_plan"])
         task["pinned"] = bool(task["pinned"])
         task["attachments"] = json.loads(task["attachments"])
+        latest = latest_events.get(task["id"])
+        task["completed_at"] = (latest["created_at"]
+                                if task["status"] == "done" and latest and latest["after"] == "done" else None)
     plans, aliases = _plan_views(db, day, {task["id"]: task for task in tasks})
     entries = [dict(row) for row in db.execute("SELECT * FROM entries ORDER BY day DESC,created_at DESC")]
     for entry in entries:
         entry["plan_id"] = aliases[entry["plan_id"]]
         entry["attachments"] = json.loads(entry["attachments"])
         entry["is_key"] = bool(entry["is_key"])
-    events = [dict(row) for row in db.execute("SELECT * FROM events ORDER BY created_at DESC")]
     return dict(tasks=tasks, plans=plans, entries=entries, events=events, plan_events=[], day_marks=week_marks(db, day))
 
 

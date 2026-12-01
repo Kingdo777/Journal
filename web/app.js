@@ -1,4 +1,4 @@
-import {renderTasks, renderPlan, bindTasks, openEntry} from './tasks.js';
+import {renderTasks, renderPlan, bindTasks, openEntry, taskTimes} from './tasks.js';
 import {renderReport, bindReport} from './reports.js';
 import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant} from './assistant.js';
 import {MIN_DAY, MAX_DAY, clampDay, inRange, monday as week, shiftDay as shift} from './date-range.js';
@@ -197,6 +197,7 @@ function weekDayCard(ctx,overview,day){
 }
 function home(ctx,overview){
   const {monday,start,end,weekly,byPlan,planNumbers}=overview;
+  const tasksById=new Map(ctx.state.tasks.map(task=>[task.id,task]));
   const statusCount=Object.fromEntries(Object.keys(statusLabel).map(k=>[k,weekly.filter(p=>p.status===k).length]));
   const ranges='<div class="range-control"><button type="button" data-week="-1" aria-label="上一周"'+(start===MIN_DAY?' disabled':'')+'>'+icon('back')+'</button><button type="button" data-week="0">本周</button><button type="button" data-week="1" aria-label="下一周"'+(end===MAX_DAY?' disabled':'')+'>'+icon('next')+'</button></div>';
   const planUrl=nav('plan',{day:ctx.day});
@@ -210,7 +211,7 @@ function home(ctx,overview){
         (files?'<div class="goal-entry-files">'+files+'</div>':'')+'</div></li>';
     }).join('');
     const title='<a href="'+hrefTask(p.task_id,ctx.day)+'" title="查看任务时间线">'+planHeading(p,planNumbers)+'</a>';
-    return '<details class="goal-card"><summary class="goal-summary"><strong>'+title+'</strong>'+
+    return '<details class="goal-card"><summary class="goal-summary"><strong>'+title+'</strong>'+taskTimes(tasksById.get(p.task_id))+
       planDeadline(p,ctx.today)+'<span class="status-tag '+esc(p.status)+'">'+
       esc(statusLabel[p.status])+'</span>'+icon('down')+'</summary><div class="goal-body">'+
       (rows?'<ul>'+rows+'</ul>':'本周暂无已确认进展。')+'</div></details>';
