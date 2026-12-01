@@ -1,4 +1,5 @@
 import {reportCalendar, bindReportCalendar} from './report-calendar.js';
+import {linkifyText} from './text-links.js';
 
 const periodNames = {day: '日报', week: '周报', month: '月报', year: '年报'};
 let selectedTab = 'text';
@@ -20,7 +21,7 @@ function dateLabel(report) {
     return calendarDate(report.day);
 }
 
-function bodyHTML(text, esc) {
+function bodyHTML(text) {
     return text.split(/\r?\n/).filter(line => line.trim() && !/^#\s/.test(line)).map(line => {
         let value = line.trim();
         const isChild = /^\s/.test(line);
@@ -34,7 +35,9 @@ function bodyHTML(text, esc) {
         } else if (isChild) {
             cls = 'rp-note';
         }
-        const safe = esc(value).replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+        const safe = value.split(/\*\*([^*\n]+)\*\*/g).map((part, index) =>
+            index % 2 ? '<strong>' + linkifyText(part) + '</strong>' : linkifyText(part)
+        ).join('');
         return '<' + tag + ' class="' + cls + '">' + safe + '</' + tag + '>';
     }).join('');
 }
@@ -99,7 +102,7 @@ export async function renderReport(ctx) {
         '<h2 id="rp-title">工作' + periodNames[report.period] + '</h2><p>' + ctx.esc(dateLabel(report)) + '</p></header>' +
         '<div class="rp-tabs" role="tablist" aria-label="报告内容">' + tabs + '</div>' +
         '<div id="rp-panel-text" role="tabpanel" aria-labelledby="rp-tab-text"' + (tab === 'text' ? '' : ' hidden') +
-        '><article class="rp-prose" data-rp-body>' + bodyHTML(report.markdown, ctx.esc) + '</article>' +
+        '><article class="rp-prose" data-rp-body>' + bodyHTML(report.markdown) + '</article>' +
         '<footer class="rp-tools"><button type="button" data-rp="copy">复制正文</button>' +
         '<button type="button" data-rp="download">导出 Markdown</button></footer>' + archivesHTML(report.archives,ctx.esc) + '</div>' +
         '<div id="rp-panel-tasks" role="tabpanel" aria-labelledby="rp-tab-tasks"' + (tab === 'tasks' ? '' : ' hidden') + '>' +
@@ -168,7 +171,7 @@ export function bindReport(ctx) {
             body.textContent = '正在读取…';
             try {
                 const snapshot = await ctx.api('report.snapshot', {id:archive.dataset.rpArchive});
-                body.innerHTML = bodyHTML(snapshot.markdown, ctx.esc);
+                body.innerHTML = bodyHTML(snapshot.markdown);
                 archive.dataset.loaded = 'true';
             } catch (error) {
                 delete archive.dataset.loaded;

@@ -58,6 +58,9 @@
 .entry-summary a{color:#40564a;text-decoration:none}
 .entry-summary h4 a{color:inherit}
 .entry-summary a:hover{color:var(--accent);text-decoration:underline}
+a.journal-url{color:var(--accent);text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
+.entry-summary .entry-permalink{display:inline-flex;vertical-align:middle;color:var(--accent)}
+.entry-permalink .ico{width:14px;height:14px}
 a.entry-download{display:inline-flex;align-items:baseline;gap:4px;max-width:100%;padding:1px 4px;color:var(--accent);font-size:12px;text-decoration:underline;text-underline-offset:2px}
 .entry-download .ico{align-self:center;width:13px;height:13px}
 .entry-download span{min-width:0;overflow-wrap:anywhere}

@@ -1,4 +1,5 @@
 import {plannedTaskIds, taskPeriod} from './task-period.js';
+import {escapeHTML as esc, linkifyText} from './text-links.js';
 import {MIN_DAY, MAX_DAY, clampDay, inRange, monday, shiftDay} from './date-range.js';
 
 const dateBounds='min="'+MIN_DAY+'" max="'+MAX_DAY+'"';
@@ -26,9 +27,6 @@ const ICON_PATH = {
 
 function icon(key) {
   return '<svg class="tw-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICON_PATH[key]+'</svg>';
-}
-function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 function shortDate(day) { return day ? day.slice(5).replace('-','.') : '—'; }
 const taskTimeFormat=new Intl.DateTimeFormat('zh-CN',{
@@ -241,13 +239,13 @@ function timelineDate(day, showYear) {
 }
 function timelineNode(ctx,entry,dateLabel,source) {
   const files=fileLinks(ctx,entry.attachments);
-  const details='<div class="tw-detail-text">'+esc(entry.detail||entry.title)+'</div>'+
+  const details='<div class="tw-detail-text">'+linkifyText(entry.detail||entry.title)+'</div>'+
     (files?'<div class="tw-files">'+files+'</div>':'')+
     '<div class="tw-node-actions">'+itemButton('edit-entry','编辑',entry.id)+itemButton('edit-entry-ai','AI 编辑',entry.id)+'</div>';
   const nodeClass=entry.is_key?' tw-key-node':' tw-ordinary-node';
   const tag=entry.is_key?'<span class="entry-key-tag">关键进展</span>':'';
   const sourceTag=source?'<span class="tw-entry-source">'+icon('branch')+esc(source)+'</span>':'';
-  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail" data-key="'+esc(entry.id)+'"><summary><span class="tw-entry-summary"><strong>'+tag+esc(entry.title)+'</strong>'+sourceTag+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
+  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail" data-key="'+esc(entry.id)+'"><summary><span class="tw-entry-summary"><strong>'+tag+linkifyText(entry.title)+'</strong>'+sourceTag+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
 }
 
 let previousTask;
@@ -285,7 +283,7 @@ function taskDetail(ctx,task,period,byId,sources) {
   if(previousTask!==task.id){keyOnly=false;previousTask=task.id;}
   const files=fileLinks(ctx,task.attachments,true);
   const info=task.detail||files?'<section class="tw-task-info"><h3>'+(task.detail?'任务详情':'任务附件')+'</h3>'+
-    (task.detail?'<p class="tw-detail-text">'+esc(task.detail)+'</p>':'')+
+    (task.detail?'<p class="tw-detail-text">'+linkifyText(task.detail)+'</p>':'')+
     (files?'<div class="tw-files">'+files+'</div>':'')+'</section>':'';
   return '<div class="tw-page-head"><div><div class="tw-title-line"><h2>'+esc(task.title)+'</h2>'+statusSelect(task)+'</div>'+taskTimes(task)+'<div class="tw-detail-meta">'+sections([KINDS[task.kind],...(task.due?['截止 '+task.due]:[]),...(task.parent_id?['上级 · '+taskPath(byId,task.parent_id)]:[]),...(task.kind==='recurring'&&task.repeat_days?['每 '+task.repeat_days+' 天一次']:[])])+'</div></div><div class="tw-actions">'+button('ai','AI 记录','ai',false,'data-id="'+esc(task.id)+'"')+button('new-entry','添加进展','plus',true,'data-id="'+esc(task.id)+'"')+'</div></div>'+
     info+'<div class="tw-timeline-top"><h2>进展时间线</h2><div class="tw-inline">'+itemButton('edit-task','任务设置',task.id)+itemButton('edit-task-ai','用 AI 编辑任务',task.id)+itemButton('new-child','添加子任务',task.id)+'</div></div>'+

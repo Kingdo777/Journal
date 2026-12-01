@@ -1,4 +1,5 @@
 import {renderTasks, renderPlan, bindTasks, openEntry, taskTimes, weeklyTaskTree, renderTaskTree} from './tasks.js';
+import {escapeHTML as esc, linkifyText} from './text-links.js';
 import {renderReport, bindReport} from './reports.js';
 import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant} from './assistant.js';
 import {MIN_DAY, MAX_DAY, clampDay, inRange, monday as week, shiftDay as shift} from './date-range.js';
@@ -21,7 +22,6 @@ const labels={assistant:'工作助手',home:'本周总览',tasks:'任务库',pla
 const statusLabel={active:'进行中',paused:'挂起',dropped:'放弃',done:'完成'};
 const periods=['day','week','month','year'];
 const view=document.querySelector('#view');
-const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=id=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">'+(paths[id]||'')+'</svg>';
 const dayLabel=d=>d.slice(5).replace('-','.');
 const dateLabel=d=>Number(d.slice(5,7))+'月'+Number(d.slice(8))+'日';
@@ -175,7 +175,10 @@ function dayProgressTree(ctx,overview,day,items){
     if(!progress)return '<h4 class="day-task-parent">'+heading+'</h4>';
     const entries=progress.map(entry=>{
       const url=task?hrefTask(task.id,day,entry.id):nav('day',{day});
-      return '<a href="'+url+'">'+esc(entry.title)+'</a>'+keyTag(entry)+attachmentLinks(ctx,entry);
+      const title=linkifyText(entry.title);
+      const heading=title===esc(entry.title)?'<a href="'+url+'">'+title+'</a>':
+        title+' <a class="entry-permalink" href="'+url+'" aria-label="查看这条进展" title="查看这条进展">'+icon('next')+'</a>';
+      return heading+keyTag(entry)+attachmentLinks(ctx,entry);
     });
     const list=entries.length===1?'<p class="day-entry-single">'+entries[0]+'</p>':
       '<ul>'+entries.map(entry=>'<li>'+entry+'</li>').join('')+'</ul>';
@@ -231,8 +234,8 @@ function home(ctx,overview){
       const detail=(entry.detail||'').trim();
       const files=attachmentLinks(ctx,entry);
       return '<li><time datetime="'+esc(entry.day)+'">'+esc(dayLabel(entry.day))+'</time>'+
-        '<div><strong>'+esc(entry.title)+'</strong>'+keyTag(entry)+
-        (detail&&detail!==entry.title.trim()?'<p>'+esc(detail)+'</p>':'')+
+        '<div><strong>'+linkifyText(entry.title)+'</strong>'+keyTag(entry)+
+        (detail&&detail!==entry.title.trim()?'<p>'+linkifyText(detail)+'</p>':'')+
         (files?'<div class="goal-entry-files">'+files+'</div>':'')+'</div></li>';
     }).join('');
     const title='<a href="'+hrefTask(p.task_id,ctx.day)+'" title="查看任务时间线">'+planHeading(p,planNumbers)+'</a>';

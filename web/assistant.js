@@ -1,8 +1,6 @@
 import {MIN_DAY, MAX_DAY, inRange} from './date-range.js';
+import {escapeHTML as escape, linkifyText} from './text-links.js';
 
-const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-}[ch]));
 const glyphs = {
   bolt: '<path d="m12 2-8 12h6l-1 8 10-13h-7l1-7Z"/>',
   spark: '<path d="m12 3 2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3Z"/><path d="m19 2 .8 2.2L22 5l-2.2.8L19 8l-.8-2.2L16 5l2.2-.8L19 2Z"/>',
@@ -240,9 +238,9 @@ async function chooseProfile(a,button) {
 }
 function draftCard(a,msg,draft,idx) {
   const plan=(a.ctx.state.plans||[]).find(p=>p.id===draft.plan_id);
-  const content=(draft.detail && draft.detail!==draft.title) ? '<p>'+escape(draft.detail)+'</p>':'';
+  const content=(draft.detail && draft.detail!==draft.title) ? '<p>'+linkifyText(draft.detail)+'</p>':'';
   return '<div class="wa-draft"><div class="wa-draft-label">'+icon('file',13)+escape(draft.saved?'已保存':draft.entry_id||draft.id?'修订草稿':'进展草稿')+'</div>'+
-    '<strong>'+escape(draft.title||'未命名进展')+'</strong>'+content+
+    '<strong>'+linkifyText(draft.title||'未命名进展')+'</strong>'+content+
     '<div class="wa-draft-meta"><time>'+escape(draft.day)+'</time><span>'+escape(plan?.title||'待选择任务')+'</span>'+
     (draft.is_key?'<span class="entry-key-tag">关键进展</span>':'')+
     (draft.attachments?.length?'<span>'+draft.attachments.length+' 个附件</span>':'')+'</div>'+
@@ -270,7 +268,9 @@ function operationCard(message) {
   const actions=state?'<small>'+escape(state==='done'?(message.operationReply||'已执行'):'已取消')+'</small>':
     '<div class="wa-actions"><button class="btn primary" type="button" data-run-operation="'+escape(message.uid)+'"'+locked+'>'+confirmLabel+'</button>'+
     '<button class="btn" type="button" data-cancel-operation="'+escape(message.uid)+'"'+locked+'>取消</button></div>';
-  return '<section class="wa-draft"><strong>'+escape(op.title||'待确认操作')+'</strong><p>'+escape(op.summary)+'</p>'+actions+'</section>';
+  const hasTaskContent=['task.save','entry.save','work.record','collector.confirm'].includes(op.action)||op.params?.new_task;
+  const summary=hasTaskContent?linkifyText(op.summary):escape(op.summary);
+  return '<section class="wa-draft"><strong>'+escape(op.title||'待确认操作')+'</strong><p>'+summary+'</p>'+actions+'</section>';
 }
 function chatMessage(a,m){
   if(m.kind==='snapshot'){
@@ -328,8 +328,8 @@ function inboxHTML(a) {
     const list=(a.items||[]).filter(v=>v.status==='pending');
     body=list.map(d=>{
       const taskPlan=(a.ctx.state.plans||[]).find(p=>p.id===d.plan_id);
-      return '<article class="wa-candidate"><small>'+icon('folder',13)+' '+escape(d.project)+'</small><strong>'+escape(d.title)+'</strong>'+
-        (d.detail&&d.detail!==d.title?'<p>'+escape(d.detail)+'</p>':'')+
+      return '<article class="wa-candidate"><small>'+icon('folder',13)+' '+escape(d.project)+'</small><strong>'+linkifyText(d.title)+'</strong>'+
+        (d.detail&&d.detail!==d.title?'<p>'+linkifyText(d.detail)+'</p>':'')+
         '<div class="wa-draft-meta"><span>'+escape(taskPlan?.title||'待选择任务')+'</span></div>'+
         '<div class="wa-actions"><button class="btn" type="button" data-candidate="'+escape(d.id)+'">编辑并确认</button><button class="wa-link" type="button" data-source="'+escape(d.id)+'">查看来源</button><button class="wa-link" type="button" data-ignore="'+escape(d.id)+'">忽略</button></div>'+
         '<div class="wa-source" role="status" hidden></div><details class="wa-edit-candidate"><summary>修改待确认草稿</summary>'+
