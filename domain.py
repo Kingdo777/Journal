@@ -166,11 +166,9 @@ def _switch_schedule(db, old, task):
                       VALUES (?,?,?,?)""", (task["id"], today, *schedule(task)))
 
 
-def _save_task(db, data, status_only=False):
-    old = _one(db, "tasks", data.get("id"), "任务") if data.get("id") or status_only else {}
+def _save_task(db, data):
+    old = _one(db, "tasks", data.get("id"), "任务") if data.get("id") else {}
     _check_version(old, data)
-    if status_only:
-        data = {"status": data.get("status")}
     values = {**old, **data}
     kind = values.get("kind", "short")
     if kind not in KINDS:
@@ -213,12 +211,37 @@ def _save_task(db, data, status_only=False):
                repeat_days=interval, anchor=anchor, auto_plan=int(auto),
                created_at=old.get("created_at", stamp), updated_at=stamp)
     _write(db, "tasks", new)
+    return _task_saved(db, old, new)
+
+
+def _task_saved(db, old, new):
     if (old and old["status"] != new["status"]) or (not old and new["status"] == "done"):
         db.execute("""INSERT INTO events(id,task_id,day,before,after,created_at)
                       VALUES (?,?,?,?,?,?)""",
-                   (_id(), task_id, _iso(_today()), old.get("status", ""), new["status"], stamp))
+                   (_id(), new["id"], _iso(_today()), old.get("status", ""), new["status"], new["updated_at"]))
     _switch_schedule(db, old, new)
-    return {"id": task_id, "updated_at": stamp}
+    return {"id": new["id"], "updated_at": new["updated_at"]}
+
+
+def _change_task_status(db, data):
+    day = work_date(data["calendar_day"]) if "calendar_day" in data else None
+    task = _one(db, "tasks", data.get("id"), "任务")
+    _check_version(task, data)
+    status = _status(data.get("status"), task["kind"])
+    # Preserve due occurrences before closing an active schedule. Other tasks
+    # are independent and their historical occurrences can be synced on read.
+    if task["kind"] == "recurring" and task["auto_plan"] and task["status"] == "active":
+        _sync(db, task_id=task["id"])
+    new = {**task, "status": status, "updated_at": _now(task["updated_at"])}
+    db.execute("UPDATE tasks SET status=?, updated_at=? WHERE id=?", (status, new["updated_at"], task["id"]))
+    result = _task_saved(db, task, new)
+    if day is not None:
+        if task["auto_plan"] and status == "active" and task["status"] != "active":
+            _sync(db, task_id=task["id"], start=_today())
+        plans, _ = _plan_views(db, day, {task["id"]: new}, task_id=task["id"])
+        result["plans"] = plans
+        result["projected_plan_weeks"] = projected_plan_weeks(db, task_id=task["id"]).get(task["id"], [])
+    return result
 
 
 def _pin_task(db, data):
@@ -242,16 +265,18 @@ def _cycle_lineage(task_id, occurrence):
     return f"r:{task_id}:{occurrence}"
 
 
-def _scheduled_ranges(db, start, end):
+def _scheduled_ranges(db, start, end, task_id=None):
     """Yield each enabled recurrence window and its matching date ordinals."""
     start = max(start or FIRST_DAY, FIRST_DAY)
     end = min(end, LAST_DAY)
-    lower = _iso(start)
-    rows = db.execute("""SELECT w.*,t.title,t.updated_at FROM recurrence_windows w
-                         JOIN tasks t ON t.id=w.task_id
-                         WHERE w.start_day<=? AND (w.end_day IS NULL OR w.end_day>?)""",
-                      (_iso(end), lower))
-    for row in rows:
+    sql = """SELECT w.*,t.title,t.updated_at FROM recurrence_windows w
+             JOIN tasks t ON t.id=w.task_id
+             WHERE w.start_day<=? AND (w.end_day IS NULL OR w.end_day>?)"""
+    args = [_iso(end), _iso(start)]
+    if task_id is not None:
+        sql += " AND w.task_id=?"
+        args.append(task_id)
+    for row in db.execute(sql, args):
         anchor = _date(row["anchor"])
         first = max(_date(row["start_day"]), anchor, start)
         last = end.toordinal()
@@ -264,10 +289,10 @@ def _scheduled_ranges(db, start, end):
             yield row, occurrences
 
 
-def projected_plan_weeks(db):
+def projected_plan_weeks(db, task_id=None):
     """Index the weekly plan's current and future automatic memberships without writing them."""
     by_task = {}
-    for row, occurrences in _scheduled_ranges(db, _monday(_today()), LAST_DAY):
+    for row, occurrences in _scheduled_ranges(db, _monday(_today()), LAST_DAY, task_id):
         if occurrences.step <= 7:
             # Every week between the first and last occurrence contains a scheduled day.
             first_week = _monday(date.fromordinal(occurrences[0]))
@@ -277,8 +302,8 @@ def projected_plan_weeks(db):
     return {task_id: sorted(weeks) for task_id, weeks in by_task.items()}
 
 
-def _scheduled(db, start, end):
-    for row, occurrences in _scheduled_ranges(db, start, end):
+def _scheduled(db, start, end, task_id=None):
+    for row, occurrences in _scheduled_ranges(db, start, end, task_id):
         for ordinal in occurrences:
             day = date.fromordinal(ordinal)
             occurrence = _iso(day)
@@ -289,21 +314,26 @@ def _scheduled(db, start, end):
                        occurrence=occurrence, lineage=lineage, updated_at=row["updated_at"])
 
 
-def _sync(db):
+def _sync(db, task_id=None, start=None):
     """Materialize scheduled occurrences when they arrive, leaving manual plans week-specific."""
-    for plan in _scheduled(db, None, _today()):
+    for plan in _scheduled(db, start, _today(), task_id):
         if not db.execute("SELECT 1 FROM plans WHERE id=?", (plan["id"],)).fetchone():
             _write(db, "plans", plan)
 
 
-def _projection(db, week):
+def _projection(db, week, task_id=None):
     """Preview opted-in recurring tasks for the selected week."""
     start = _date(week)
     if start < _monday(_today()):
         return {}
     end = _sunday(start)
-    saved = {row[0] for row in db.execute("SELECT id FROM plans WHERE week=?", (week,))}
-    return {row["id"]: row for row in _scheduled(db, start, end) if row["id"] not in saved}
+    sql = "SELECT id FROM plans WHERE week=?"
+    args = (week,)
+    if task_id is not None:
+        sql += " AND task_id=?"
+        args = (week, task_id)
+    saved = {row[0] for row in db.execute(sql, args)}
+    return {row["id"]: row for row in _scheduled(db, start, end, task_id) if row["id"] not in saved}
 
 
 def _membership_views(rows, tasks):
@@ -493,6 +523,14 @@ def week_marks(db, day):
                                             (_iso(max(start, FIRST_DAY)), _iso(min(_sunday(start), LAST_DAY))))]
 
 
+def _plan_views(db, day, tasks, task_id=None):
+    predicate = " WHERE task_id=?" if task_id is not None else ""
+    args = (task_id,) if task_id is not None else ()
+    rows = [dict(row) for row in db.execute("SELECT * FROM plans" + predicate + " ORDER BY week,rowid", args)]
+    rows.extend(_projection(db, _iso(_monday(day)), task_id).values())
+    return _membership_views(rows, tasks)
+
+
 def _state(db, day):
     day = work_date(day)
     _sync(db)
@@ -500,9 +538,7 @@ def _state(db, day):
     for task in tasks:
         task["auto_plan"] = bool(task["auto_plan"])
         task["pinned"] = bool(task["pinned"])
-    rows = [dict(row) for row in db.execute("SELECT * FROM plans ORDER BY week,rowid")]
-    rows.extend(_projection(db, _iso(_monday(day))).values())
-    plans, aliases = _membership_views(rows, {task["id"]: task for task in tasks})
+    plans, aliases = _plan_views(db, day, {task["id"]: task for task in tasks})
     entries = [dict(row) for row in db.execute("SELECT * FROM entries ORDER BY day DESC,created_at DESC")]
     for entry in entries:
         entry["plan_id"] = aliases[entry["plan_id"]]
@@ -515,9 +551,11 @@ def _state(db, day):
 def _command(db, action, payload):
     if not isinstance(payload, dict):
         raise ValueError("无效的表单数据")
+    if action == "task.status":
+        return _change_task_status(db, payload)
     _sync(db)
-    if action in ("task.save", "task.status"):
-        return _save_task(db, payload, status_only=action == "task.status")
+    if action == "task.save":
+        return _save_task(db, payload)
     if action == "task.pin":
         return _pin_task(db, payload)
     if action == "plan.save":

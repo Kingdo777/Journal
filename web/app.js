@@ -72,8 +72,13 @@ async function result(response){
   if(!response.ok)throw new Error(data.error||'操作失败');
   return data;
 }
-function api(action,payload={}){
-  return fetch('/api/'+encodeURIComponent(action),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).then(result);
+const pendingStatusWrites=new Set();
+async function api(action,payload={}){
+  const request=fetch('/api/'+encodeURIComponent(action),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).then(result);
+  if(action!=='task.status')return request;
+  pendingStatusWrites.add(request);
+  try{return await request;}
+  finally{pendingStatusWrites.delete(request);}
 }
 function upload(file){
   return fetch('/api/upload?name='+encodeURIComponent(file.name),{method:'POST',body:file}).then(result);
@@ -257,11 +262,16 @@ async function refresh(){
   clearTimeout(homeRollover);
   const mySeq=++seq;const r=route();top(r.page,r.day);
   try{
+    // If the user navigates during a save, the new page needs the committed status.
+    if(pendingStatusWrites.size){
+      await Promise.allSettled(pendingStatusWrites);
+      if(mySeq!==seq)return;
+    }
     const request=r.day?{day:r.day}:{};
     if(r.page==='tasks')request.include_plan_calendar=true;
     const state=await api('state',request);
     if(mySeq!==seq)return;
-    const ctx={...r,day:r.day||clampDay(state.today),today:state.today,state,esc,week,shift,nav,go,api,refresh,upload,toast,fileUrl:id=>'/files/'+encodeURIComponent(id)};
+    const ctx={...r,day:r.day||clampDay(state.today),today:state.today,state,esc,week,shift,nav,go,api,refresh,upload,toast,isCurrent:()=>mySeq===seq,fileUrl:id=>'/files/'+encodeURIComponent(id)};
     ctx.openEntry=(entry=null,task=null,initial={})=>openEntry(ctx,entry,task,initial);
     ctx.openAssistant=(opts={})=>openAssistant(ctx,opts);
     const overview=r.page==='home'?overviewWeek(ctx):null;

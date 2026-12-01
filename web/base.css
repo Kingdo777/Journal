@@ -20,10 +20,10 @@
 .deadline-count.soon{color:#886006}
 .deadline-count.today{color:#a24309}
 .deadline-count.overdue{color:#b42327}
-.status-tag.active,.goal-bar .active{--status-color:#215ea9;--status-tint:#eaf3ff}
-.status-tag.done,.goal-bar .done{--status-color:#207144;--status-tint:#e5f5e9}
-.status-tag.paused,.goal-bar .paused{--status-color:#984a0b;--status-tint:#fff0dc}
-.status-tag.dropped,.goal-bar .dropped{--status-color:#545c66;--status-tint:#eef0f3}
+.status-tag.active,.goal-bar .active,.tw-plan-list .tw-status-active{--status-color:#215ea9;--status-tint:#eaf3ff}
+.status-tag.done,.goal-bar .done,.tw-plan-list .tw-status-done{--status-color:#207144;--status-tint:#e5f5e9}
+.status-tag.paused,.goal-bar .paused,.tw-plan-list .tw-status-paused{--status-color:#984a0b;--status-tint:#fff0dc}
+.status-tag.dropped,.goal-bar .dropped,.tw-plan-list .tw-status-dropped{--status-color:#545c66;--status-tint:#eef0f3}
 .status-tag{display:inline-flex;align-items:center;gap:4px;color:var(--status-color);font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap}
 .status-tag::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
 .goal-summary .status-tag{justify-self:start;padding:2px 6px;border-radius:5px;background:var(--status-tint)}

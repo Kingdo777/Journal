@@ -95,6 +95,31 @@ class HttpIntegrationTests(unittest.TestCase):
         with closing(server.connection()) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 0)
 
+    def test_task_status_returns_only_its_calendar_when_requested(self):
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2036, 12, 1)))
+        rule = {"kind": "recurring", "auto_plan": True, "anchor": "2036-12-03", "repeat_days": 7}
+        task = self.call("task.save", {**rule, "title": "周三巡检"})
+        other = self.call("task.save", {**rule, "title": "独立复核"})
+        history = self.call("plan.save", {"task_id": task["id"], "week": "2036-11-24"})
+        view_day = "2036-12-10"
+        def change(status, **options):
+            return {"id": task["id"], "expected_updated_at": task["updated_at"], "status": status, **options}
+
+        for status in ("paused", "active"):
+            receipt = self.call("task.status", change(status, calendar_day=view_day))
+            task["updated_at"] = receipt["updated_at"]
+            state = self.call("state", {"day": view_day, "include_plan_calendar": True})
+            self.assertEqual(receipt["plans"], [p for p in state["plans"] if p["task_id"] == task["id"]])
+            self.assertIn(history["id"], [p["id"] for p in receipt["plans"]])
+            self.assertTrue(all(p["status"] == status for p in receipt["plans"]))
+            self.assertEqual(receipt["projected_plan_weeks"], state["projected_plan_weeks"].get(task["id"], []))
+            self.assertEqual("2036-12-08" in receipt["projected_plan_weeks"], status == "active")
+            self.assertIn(other["id"], state["projected_plan_weeks"])
+
+        self.assertEqual(http("POST", "/api/task.status", change("paused", calendar_day="invalid"))[0], 400)
+        # Invalid calendar input rolls back the write, so the previous version can still be used.
+        self.assertEqual(set(self.call("task.status", change("paused"))), {"id", "updated_at"})
+
     def test_lan_page_and_same_origin_api(self):
         interface = "192.168.1.27"
         host = f"{interface}:3002"
