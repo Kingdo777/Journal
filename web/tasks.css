@@ -137,18 +137,15 @@
 .tw-date {padding-top:16px;text-align:right;color:#728078;font-size:11px;line-height:1.3}
 .tw-date small {display:block;font-size:9px;letter-spacing:.03em;color:#95a198}
 .tw-dot {width:8px;height:8px;border-radius:50%;align-self:start;justify-self:center;margin-top:20px;background:#1d8768;border:1px solid #1d8768;z-index:1}
-.tw-state-node .tw-dot {background:#fff;border-color:#9aaba0}
 .tw-node:has(details[open]) .tw-dot {background:#fff;border:2px solid var(--tw-teal);box-shadow:0 0 0 3px #e3f1e9}
 .tw-node-detail {min-width:0;border-bottom:1px solid #e9edea}
 .tw-node-detail summary {display:flex;align-items:center;gap:8px;justify-content:space-between;padding:13px 2px 13px 0;min-height:47px;list-style:none;cursor:pointer}
 .tw-node-detail summary::-webkit-details-marker {display:none}
 .tw-node-detail summary>span {min-width:0}
 .tw-node-detail summary strong {display:block;overflow-wrap:anywhere;font-size:14px;font-weight:600;line-height:1.6;color:#23342a}
-.tw-node-detail summary small {display:block;color:var(--tw-dim);font-size:11.5px;margin-top:1px}
 .tw-node-detail summary>.tw-icon {font-size:13px;color:#7b8d80}
 .tw-node-detail[open] summary>.tw-icon {transform:rotate(180deg)}
 .tw-node-detail summary:hover strong {color:var(--tw-teal)}
-.tw-state-node summary strong {font-weight:500;color:#566259}
 .tw-key-node .tw-dot {width:10px;height:10px;margin-top:19px;background:var(--tw-teal);border-color:var(--tw-teal);box-shadow:0 0 0 3px #e0f0e8}
 .tw-key-node summary strong {color:#194d3a;font-weight:650}
 .tw-key-node .entry-key-tag {margin-inline-end:6px;vertical-align:middle}

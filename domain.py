@@ -226,8 +226,8 @@ def _cycle_lineage(task_id, occurrence):
     return f"r:{task_id}:{occurrence}"
 
 
-def _scheduled(db, start, end):
-    """Yield anchored occurrences only during periods when a template was enabled."""
+def _scheduled_ranges(db, start, end):
+    """Yield each enabled recurrence window and its matching date ordinals."""
     start = max(start or FIRST_DAY, FIRST_DAY)
     end = min(end, LAST_DAY)
     lower = _iso(start)
@@ -243,7 +243,27 @@ def _scheduled(db, start, end):
             last = min(last, _date(row["end_day"]).toordinal() - 1)
         step = row["repeat_days"]
         first_ordinal = first.toordinal() + (-(first - anchor).days % step)
-        for ordinal in range(first_ordinal, last + 1, step):
+        occurrences = range(first_ordinal, last + 1, step)
+        if occurrences:
+            yield row, occurrences
+
+
+def projected_plan_weeks(db):
+    """Index the weekly plan's current and future automatic memberships without writing them."""
+    by_task = {}
+    for row, occurrences in _scheduled_ranges(db, _monday(_today()), LAST_DAY):
+        if occurrences.step <= 7:
+            # Every week between the first and last occurrence contains a scheduled day.
+            first_week = _monday(date.fromordinal(occurrences[0]))
+            occurrences = range(first_week.toordinal(), occurrences[-1] + 1, 7)
+        weeks = by_task.setdefault(row["task_id"], set())
+        weeks.update(_monday(date.fromordinal(ordinal)).isoformat() for ordinal in occurrences)
+    return {task_id: sorted(weeks) for task_id, weeks in by_task.items()}
+
+
+def _scheduled(db, start, end):
+    for row, occurrences in _scheduled_ranges(db, start, end):
+        for ordinal in occurrences:
             day = date.fromordinal(ordinal)
             occurrence = _iso(day)
             week = _iso(_monday(day))

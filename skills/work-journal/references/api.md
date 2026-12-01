@@ -21,7 +21,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | HTTP 动作 | 请求字段 | 返回与约束 |
 | --- | --- | --- |
 | `GET /api/health` | 无 | `app, today, version` |
-| `state` | 可选 `day` | `today, tasks, plans, entries, events, plan_events, day_marks, settings, collector`。`day_marks` 按日期列出选定周已设置的 `{day,kind}`。每个任务在同一周对应一条计划。计划行的标题、状态和截止日期取自任务，进展的 `plan_id` 指向相应任务的周计划记录。 |
+| `state` | 可选 `day, include_plan_calendar` | `today, tasks, plans, entries, events, plan_events, day_marks, settings, collector`。`day_marks` 按日期列出选定周已设置的 `{day,kind}`。`include_plan_calendar:true` 额外返回 `projected_plan_weeks`，以任务 ID 为键列出当前及未来自动排期的周一日期，供任务库与已保存的计划合并筛选。每个任务在同一周对应一条计划。计划行的标题、状态和截止日期取自任务，进展的 `plan_id` 指向相应任务的周计划记录。 |
 | `day.mark` | `day, kind` | 返回 `{day,kind}`。`rest` 表示当天休息且无已确认进展，`overtime` 表示周六或周日加班，`null` 撤销当天的标记。可标记今天及过去的日期。后续补录或移动进展到休息日时，系统会同时清除该日的休息标记。 |
 | `task.save` | 新建至少 `title`。编辑提供 `id`。可用 `kind, parent_id, status, due, auto_plan, anchor, repeat_days, expected_updated_at`。 | `id, updated_at`。用 `parent_id:null` 设为独立任务。周期自动排期需要起始日和正整数天数。 |
 | `task.status` | `id, status`，可传 `expected_updated_at` | `id, updated_at`。可将已结束任务重开为 `active`。 |
@@ -118,7 +118,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | 入口 | 可完成的操作 |
 | --- | --- |
 | 本周总览 | 切换周，展开计划，查对应的每日进展、截止日、任务时间线。 |
-| 任务库、任务详情 | 在任务库选择任务即可查看详情。搜索任务名或子任务，按类型、状态及创建年份、月份、周筛选。按时间筛选时，列表展示符合条件的任务及其上级路径，结果数量只统计符合条件的任务。创建任务、添加子任务、编辑、改状态。时间线默认显示全部进展，普通进展的正文和附件直接展开。点击「仅看关键进展」可筛选关键节点。支持按工作日或子任务筛选、查看附件及修订原进展。 |
+| 任务库、任务详情 | 在任务库选择任务即可查看详情。搜索任务名或子任务，按类型、状态和计划所属年月周筛选。列表展示直接加入相应周计划的任务及其上级路径，结果数量只统计直接匹配的任务。创建任务、添加子任务、编辑、改状态。时间线按实际工作日期展示所选时段内的已确认进展，普通进展的正文和附件直接展开。点击「仅看关键进展」可筛选关键节点。支持按工作日或子任务筛选、查看附件及修订原进展。 |
 | 周计划 | 选入进行中的任务或子任务，或新建任务并加入当前查看的周计划。 |
 | 工作报告 | 在日历中选择日、周、月或年。「报告正文」可阅读、复制或导出 Markdown。「关联任务」仅列出任务名称，点击名称可进入对应的任务时间线。 |
 | 工作助手 | 在输入区切换已配置的模型，编辑来自任务或进展的预填请求，选择或粘贴附件，预览并确认写入。先完成上传再关联正式进展。 |

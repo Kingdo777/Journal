@@ -1,4 +1,4 @@
-import {taskPeriod} from './task-period.js';
+import {plannedTaskIds, taskPeriod} from './task-period.js';
 import {MIN_DAY, MAX_DAY, clampDay, inRange, monday, shiftDay} from './date-range.js';
 
 const dateBounds='min="'+MIN_DAY+'" max="'+MAX_DAY+'"';
@@ -140,8 +140,8 @@ export function renderTasks(ctx) {
     '<aside class="tw-tree" aria-label="任务列表"><div class="tw-library-tools">'+
     '<label class="tw-search">'+icon('search')+'<input type="search" id="tw-query" aria-label="搜索任务或子任务" placeholder="搜索任务或子任务" autocomplete="off" value="'+esc(filters.q)+'"></label>'+
     '<div class="tw-kind-filters"><select id="tw-kind" aria-label="任务类型">'+option('','全部类型',filters.kind)+kindOptions+'</select><select id="tw-state" aria-label="任务状态">'+option('','全部状态',filters.status)+statusOptions+'</select></div>'+
-    '<fieldset class="tw-period-group"><legend class="tw-filter-caption">创建时间</legend><div class="tw-period-filters">'+
-    '<select id="tw-year" aria-label="创建年份"></select><select id="tw-month" aria-label="创建月份"></select><select id="tw-week" aria-label="创建周"></select></div></fieldset>'+
+    '<fieldset class="tw-period-group"><legend class="tw-filter-caption">周计划归属</legend><div class="tw-period-filters">'+
+    '<select id="tw-year" aria-label="计划年份"></select><select id="tw-month" aria-label="计划月份"></select><select id="tw-week" aria-label="计划周"></select></div></fieldset>'+
     '<div class="tw-results-bar" hidden><span class="tw-result-count" role="status"></span><button type="button" class="tw-link" id="tw-clear-library">清除筛选</button></div></div>'+
     '<div class="tw-tree-body"></div></aside><section class="tw-task-canvas" aria-label="任务详情">'+
     '<button class="tw-link tw-mobile-list" type="button">返回任务列表</button><div class="tw-task-content"></div></section></div></section>';
@@ -154,64 +154,49 @@ function timelineDate(day, showYear) {
   const year=showYear?'<small>'+esc(day.slice(0,4))+'</small>':'';
   return '<time datetime="'+esc(day)+'" title="'+esc(day)+'">'+year+esc(shortDate(day))+'</time>';
 }
-function timelineNode(ctx,task,byTask,item,dateLabel) {
-  const {entry,event}=item;
-  let title,statusChange,details;
-  if(entry) {
-    title=entry.title;
-    const files=entryFiles(ctx,entry);
-    details='<div class="tw-detail-text">'+esc(entry.detail||entry.title)+'</div>'+
-      (files?'<div class="tw-files">'+files+'</div>':'')+
-      '<div class="tw-node-actions">'+itemButton('edit-entry','编辑',entry.id)+itemButton('edit-entry-ai','AI 编辑',entry.id)+'</div>';
-  } else {
-    const reopened=event.after==='active'&&['done','dropped'].includes(event.before);
-    title=(event.task_id===task.id?'':(byTask.get(event.task_id)?.title||'子任务')+' · ')+(reopened?'重新开启任务':'状态变更');
-    statusChange=STATUS[event.before]+' → '+STATUS[event.after];
-    details='<div class="tw-detail-text">'+esc((byTask.get(event.task_id)?.title||task.title)+'：'+statusChange)+'</div>';
-  }
-  const nodeClass=event?' tw-state-node':entry.is_key?' tw-key-node':' tw-ordinary-node';
-  const tag=entry?.is_key?'<span class="entry-key-tag">关键进展</span>':'';
-  const open=entry && !entry.is_key?' open':'';
-  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail"'+open+' data-key="'+esc((entry||event).id)+'"><summary><span><strong>'+tag+esc(title)+'</strong>'+(statusChange?'<small>'+esc(statusChange)+'</small>':'')+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
+function timelineNode(ctx,entry,dateLabel) {
+  const files=entryFiles(ctx,entry);
+  const details='<div class="tw-detail-text">'+esc(entry.detail||entry.title)+'</div>'+
+    (files?'<div class="tw-files">'+files+'</div>':'')+
+    '<div class="tw-node-actions">'+itemButton('edit-entry','编辑',entry.id)+itemButton('edit-entry-ai','AI 编辑',entry.id)+'</div>';
+  const nodeClass=entry.is_key?' tw-key-node':' tw-ordinary-node';
+  const tag=entry.is_key?'<span class="entry-key-tag">关键进展</span>':'';
+  const open=entry.is_key?'':' open';
+  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail"'+open+' data-key="'+esc(entry.id)+'"><summary><span><strong>'+tag+esc(entry.title)+'</strong></span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
 }
 
 let previousTask;
 let keyOnly=false;
 
-function eventFeed(ctx, task, ids, dayFilter='') {
-  const {tasks,plans,entries,events}=data(ctx);
-  const byPlan=new Map(plans.map(plan=>[plan.id,plan]));
-  const byTask=new Map(tasks.map(task=>[task.id,task]));
-  const items=[];
-  for(const entry of entries) {
-    const plan=byPlan.get(entry.plan_id);
-    if(plan && ids.has(plan.task_id) && (!dayFilter || entry.day===dayFilter)) {
-      items.push({day:entry.day,stamp:entry.created_at,entry});
-    }
+function progressFeed(ctx, ids, period, dayFilter='') {
+  const {plans,entries}=data(ctx);
+  const planIds=new Set(plans.filter(plan=>ids.has(plan.task_id)).map(plan=>plan.id));
+  const items=entries.filter(entry=>planIds.has(entry.plan_id)
+    && (!dayFilter || entry.day===dayFilter)
+    && (!period.startDay || entry.day>=period.startDay)
+    && (!period.endDay || entry.day<=period.endDay));
+  if(!items.length){
+    if(dayFilter)return blank('当天暂无已确认进展','可选择其他日期，或在此补记当天的工作。');
+    if(period.startDay)return blank('所选时段暂无进展','可切换时段，或添加一条进展。');
+    return blank('暂无进展记录','添加一条实际进展，即可在此查看。');
   }
-  for(const event of events) {
-    if(event.before && ids.has(event.task_id) && (!dayFilter || event.day===dayFilter)) {
-      items.push({day:event.day,stamp:event.created_at,event});
-    }
-  }
-  if(!items.length)return blank(dayFilter?'当天暂无已确认进展':'暂无进展记录',dayFilter?'可选择其他日期，或在此补记当天的工作。':'为当前工作周添加一条实际进展，即可在此查看。');
-  const visible=keyOnly?items.filter(item=>item.entry?.is_key):items;
-  if(!visible.length)return blank('暂无关键进展','关闭「仅看关键进展」可查看全部记录。');
-  visible.sort((a,b)=>b.day.localeCompare(a.day)||b.stamp.localeCompare(a.stamp));
-  const rows=visible.map((item,index)=>{
+  const visible=keyOnly?items.filter(entry=>entry.is_key):items;
+  if(!visible.length)return blank('暂无关键进展','关闭「仅看关键进展」可查看该范围内的全部进展。');
+  visible.sort((a,b)=>b.day.localeCompare(a.day)||b.created_at.localeCompare(a.created_at));
+  const rows=visible.map((entry,index)=>{
     const prior=visible[index-1]?.day;
-    const label=item.day===prior?'':timelineDate(item.day,item.day.slice(0,4)!==prior?.slice(0,4));
-    return timelineNode(ctx,task,byTask,item,label);
+    const label=entry.day===prior?'':timelineDate(entry.day,entry.day.slice(0,4)!==prior?.slice(0,4));
+    return timelineNode(ctx,entry,label);
   });
   return '<div class="tw-stream">'+rows.join('')+'</div>';
 }
-function taskDetail(ctx,task) {
+function taskDetail(ctx,task,period) {
   const {tasks}=data(ctx);
   if(previousTask!==task.id){keyOnly=false;previousTask=task.id;}
   const children=descendants(tasks,task.id); children.delete(task.id);
   return '<div class="tw-page-head"><div><div class="tw-title-line"><h2>'+esc(task.title)+'</h2>'+statusSelect(task,'task-status',task.id)+'</div><div class="tw-detail-meta">'+sections([KINDS[task.kind],...(task.due?['截止 '+task.due]:[]),...(task.parent_id?['上级 · '+taskPath(tasks,task.parent_id)]:[]),...(task.kind==='recurring'&&task.repeat_days?['每 '+task.repeat_days+' 天一次']:[])])+'</div></div><div class="tw-actions">'+button('ai','AI 记录','ai',false,'data-id="'+esc(task.id)+'"')+button('new-entry','添加进展','plus',true,'data-id="'+esc(task.id)+'"')+'</div></div>'+
     '<div class="tw-timeline-top"><h2>进展时间线</h2><div class="tw-inline">'+itemButton('edit-task','任务设置',task.id)+itemButton('edit-task-ai','用 AI 编辑任务',task.id)+itemButton('new-child','添加子任务',task.id)+'</div></div>'+
-    '<div class="tw-listtools tw-filters"><button type="button" id="tw-key-only" class="tw-btn" aria-pressed="'+keyOnly+'" aria-controls="tw-feed">'+icon('filter')+'仅看关键进展</button>'+(children.size?'<select id="tw-subtask" aria-label="筛选子任务">'+option('','任务及全部子任务','')+tasks.filter(t=>children.has(t.id)).map(t=>option(t.id,taskPath(tasks,t.id))).join('')+'</select>':'')+'<label class="tw-date-filter">'+icon('calendar')+'<input type="date" id="tw-filter-day" '+dateBounds+' aria-label="按工作日期定位"></label><button type="button" id="tw-clear-day" class="tw-link" hidden>清除筛选</button></div><div id="tw-feed">'+eventFeed(ctx,task,descendants(tasks,task.id))+'</div>';
+    '<div class="tw-listtools tw-filters"><button type="button" id="tw-key-only" class="tw-btn" aria-pressed="'+keyOnly+'" aria-controls="tw-feed">'+icon('filter')+'仅看关键进展</button>'+(children.size?'<select id="tw-subtask" aria-label="筛选子任务">'+option('','任务及全部子任务','')+tasks.filter(t=>children.has(t.id)).map(t=>option(t.id,taskPath(tasks,t.id))).join('')+'</select>':'')+'<label class="tw-date-filter">'+icon('calendar')+'<input type="date" id="tw-filter-day" min="'+(period.startDay||MIN_DAY)+'" max="'+(period.endDay||MAX_DAY)+'" aria-label="按工作日期定位"></label><button type="button" id="tw-clear-day" class="tw-link" hidden>清除筛选</button></div><div id="tw-feed">'+progressFeed(ctx,descendants(tasks,task.id),period)+'</div>';
 }
 
 export function renderPlan(ctx) {
@@ -466,16 +451,17 @@ function bindLibrary(ctx,page) {
   const query=page.querySelector('#tw-query'), kind=page.querySelector('#tw-kind'), status=page.querySelector('#tw-state');
   const year=page.querySelector('#tw-year'), month=page.querySelector('#tw-month'), week=page.querySelector('#tw-week');
   const results=page.querySelector('.tw-results-bar'), clear=page.querySelector('#tw-clear-library'), count=page.querySelector('.tw-result-count');
-  let current, filters;
+  let current, filters, period, plannedIds, updateTimeline;
 
   function showDetail(task,missing=false) {
     list.querySelector('[aria-current]')?.removeAttribute('aria-current');
     if(task)list.querySelector('[data-id="'+CSS.escape(task.id)+'"]')?.setAttribute('aria-current','true');
-    if(task===current)return;
+    if(task===current){updateTimeline?.(period);return;}
     current=task;
+    updateTimeline=null;
     if(task){
-      content.innerHTML=taskDetail(ctx,task);
-      bindTimeline(ctx,content,task);
+      content.innerHTML=taskDetail(ctx,task,period);
+      updateTimeline=bindTimeline(ctx,content,task,period);
     }else if(!ctx.state.tasks.length){
       content.innerHTML=blank('建立你的第一项任务','创建任务或子任务后，可将它加入周计划。');
     }else{
@@ -508,13 +494,17 @@ function bindLibrary(ctx,page) {
   }
 
   function filter(periodSelection,initial=false) {
-    const period=taskPeriod(periodSelection);
+    const nextPeriod=taskPeriod(periodSelection);
+    if(nextPeriod.startDay!==period?.startDay || nextPeriod.endDay!==period?.endDay){
+      plannedIds=plannedTaskIds(ctx.state,nextPeriod);
+    }
+    period=nextPeriod;
     periodOptions(year,'全部年份',period.years,period.year);
     periodOptions(month,'全部月份',period.months,period.month);
     periodOptions(week,'全部周',period.weeks,period.week);
     filters={q:query.value,kind:kind.value,status:status.value,year:period.year,month:period.month,week:period.week};
     const term=filters.q.trim().toLowerCase();
-    const matches=ordered.filter(({task,path})=>period.matches(task)
+    const matches=ordered.filter(({task,path})=>(!plannedIds||plannedIds.has(task.id))
       && path.toLowerCase().includes(term) && (!filters.kind||task.kind===filters.kind)
       && (!filters.status||task.status===filters.status));
     const visibleIds=new Set(matches.map(({task})=>task.id));
@@ -581,7 +571,7 @@ function bindLibrary(ctx,page) {
   }
 }
 
-function bindTimeline(ctx,content,task) {
+function bindTimeline(ctx,content,task,period) {
   const status=content.querySelector('[data-tw-change="task-status"]');
   status.onchange=async()=>{
     try{
@@ -596,11 +586,19 @@ function bindTimeline(ctx,content,task) {
   const reset=content.querySelector('#tw-clear-day'), toggle=content.querySelector('#tw-key-only');
   const update=()=>{
     const day=inRange(date.value)?date.value:'';
-    content.querySelector('#tw-feed').innerHTML=eventFeed(ctx,task,descendants(ctx.state.tasks,sub?.value||task.id),day);
+    content.querySelector('#tw-feed').innerHTML=progressFeed(ctx,descendants(ctx.state.tasks,sub?.value||task.id),period,day);
     reset.hidden=!(sub?.value||date.value);
   };
   toggle.onclick=()=>{keyOnly=!keyOnly;toggle.setAttribute('aria-pressed',String(keyOnly));update();};
   date.onchange=()=>{if(date.reportValidity())update();};
   if(sub)sub.onchange=update;
   reset.onclick=()=>{date.value='';if(sub)sub.value='';update();};
+  return next=>{
+    if(next.startDay===period.startDay && next.endDay===period.endDay)return;
+    period=next;
+    date.min=period.startDay||MIN_DAY;
+    date.max=period.endDay||MAX_DAY;
+    if(date.value && (date.value<date.min || date.value>date.max))date.value='';
+    update();
+  };
 }

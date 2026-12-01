@@ -69,10 +69,12 @@ def connection():
         raise
 
 
-def state(db, day):
+def state(db, day, include_plan_calendar=False):
     with db:
         db.execute("BEGIN IMMEDIATE")
         result = domain.state(db, day)
+        if include_plan_calendar:
+            result["projected_plan_weeks"] = domain.projected_plan_weeks(db)
     result.update(today=domain._today().isoformat(),
                   settings=assistant_service.settings(db), collector=collector.settings(db))
     return result
@@ -81,7 +83,7 @@ def state(db, day):
 def dispatch(db, action, data):
     if action == "state":
         day = data.get("day") or min(max(domain._today(), domain.FIRST_DAY), domain.LAST_DAY).isoformat()
-        return state(db, day)
+        return state(db, day, include_plan_calendar=data.get("include_plan_calendar") is True)
     group = action.partition(".")[0]
     if group in {"task", "plan", "entry", "day"}:
         with db:

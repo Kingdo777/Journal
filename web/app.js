@@ -257,7 +257,9 @@ async function refresh(){
   clearTimeout(homeRollover);
   const mySeq=++seq;const r=route();top(r.page,r.day);
   try{
-    const state=await api('state',r.day?{day:r.day}:{});
+    const request=r.day?{day:r.day}:{};
+    if(r.page==='tasks')request.include_plan_calendar=true;
+    const state=await api('state',request);
     if(mySeq!==seq)return;
     const ctx={...r,day:r.day||clampDay(state.today),today:state.today,state,esc,week,shift,nav,go,api,refresh,upload,toast,fileUrl:id=>'/files/'+encodeURIComponent(id)};
     ctx.openEntry=(entry=null,task=null,initial={})=>openEntry(ctx,entry,task,initial);

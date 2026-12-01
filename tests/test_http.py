@@ -67,6 +67,34 @@ class HttpIntegrationTests(unittest.TestCase):
     def add_model(self, name="local"):
         return self.call("model.save", {"name":name, "model":name, "base_url":"http://localhost/v1"})["profile"]["id"]
 
+    def test_task_library_plan_calendar_matches_future_week_previews(self):
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2036, 12, 1)))
+
+        def recurring(title, anchor, interval):
+            return self.call("task.save", {"title": title, "kind": "recurring", "auto_plan": True,
+                                           "anchor": anchor, "repeat_days": interval})["id"]
+
+        daily = recurring("每日复核", "2036-12-09", 1)
+        sparse = recurring("隔周复核", "2036-12-03", 15)
+        paused = recurring("暂停的复核", "2036-12-13", 7)
+        self.call("task.status", {"id": paused, "status": "paused"})
+        normal = self.call("state", {})
+        self.assertNotIn("projected_plan_weeks", normal)
+        self.assertEqual([(p["task_id"], p["week"]) for p in normal["plans"]], [(sparse, "2036-12-01")])
+        library = self.call("state", {"include_plan_calendar": True})
+        self.assertEqual(library["plans"], normal["plans"])
+        self.assertEqual(library["projected_plan_weeks"], {
+            daily: ["2036-12-08", "2036-12-15", "2036-12-22", "2036-12-29"],
+            sparse: ["2036-12-01", "2036-12-15"],
+        })
+        for week in ("2036-12-01", "2036-12-08", "2036-12-15", "2036-12-22", "2036-12-29"):
+            with self.subTest(week=week):
+                plans = self.call("state", {"day": week})["plans"]
+                self.assertEqual({p["task_id"] for p in plans if p["week"] == week},
+                                 {task for task, weeks in library["projected_plan_weeks"].items() if week in weeks})
+        with closing(server.connection()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 0)
+
     def test_lan_page_and_same_origin_api(self):
         interface = "192.168.1.27"
         host = f"{interface}:3002"
