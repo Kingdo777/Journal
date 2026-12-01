@@ -29,6 +29,8 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | `plan.save` | `task_id` 与 `new_task` 二选一。`new_task` 填新任务字段，如 `{"title":"核对报表"}`。可传 `week`（当前查看周内的日期，默认本周）。 | 将进行中的任务或子任务加入该周，已选入的任务返回相同计划标识。提供 `new_task` 时在一次提交中新建任务并加入周计划。返回 `id, task_id, updated_at`。 |
 | `entry.save` | 新建用 `day, title` 和 `task_id` 或 `plan_id`。可选 `detail, attachments, source, client_token, is_key`。`is_key` 为布尔值，标记这条进展是否是关键节点。新建默认 false，编辑时省略则沿用原标记。编辑传 `id` 和变动字段，可传 `expected_updated_at`。 | `id, updated_at`。传 `task_id` 时复用或加入工作日期所在周的计划；传 `plan_id` 时须和进展日在同一周。新建重试使用原 `client_token`（1 至 256 字符）。编辑省略 `attachments` 会保留原附件。显式传入列表会替换整组。 |
 
+任务树最多三层。新建子任务或更换上级时，`parent_id` 指向进行中的一级或二级任务，从该上级到根任务的整条路径均须进行中。移动任务时，其下已有子任务也须能放入这三层。周计划中新建任务使用同一规则。
+
 例如，单独修改任务截止日时，请求 `task.save` 的正文只需要从实际查询结果取出的 `id`、`expected_updated_at` 和用户指定的 `due`。为某项任务记录进展时，使用实际工作日期所在周的 `plan_id`。
 
 ## 报告、归档与附件

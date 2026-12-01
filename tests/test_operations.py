@@ -195,6 +195,21 @@ class OperationTests(unittest.TestCase):
                          [(result["id"], result["task_id"], "2026-11-30")])
         self.assertEqual(state["plans"][0]["title"], "模块迁移")
 
+    def test_subtask_confirmation_rechecks_ancestors_and_rolls_back_composite_writes(self):
+        root = domain.command(self.db, "task.save", {"title":"发布"})["id"]
+        child = domain.command(self.db, "task.save", {"title":"发布前准备", "parent_id":root})["id"]
+        card = self.proposal("plan.save", new_task={"title":"签字", "parent_id":child}, week=self.day)
+        domain.command(self.db, "task.status", {"id":root, "status":"paused"})
+        with self.assertRaises(ValueError):
+            ops.execute(self.db, card["token"])
+        domain.command(self.db, "task.status", {"id":root, "status":"active"})
+        with self.assertRaises(ValueError):
+            self.proposal("plan.save", new_parent={"title":"临时组", "parent_id":child},
+                          new_task={"title":"验收记录"}, week=self.day)
+        state = domain.state(self.db, self.day)
+        self.assertEqual({t["id"] for t in state["tasks"]}, {root, child})
+        self.assertEqual(state["plans"], [])
+
     def test_last_step_failure_rolls_back_hierarchy_and_can_retry(self):
         card = self.proposal("plan.save", new_parent={"title":"交付"}, new_task={"title":"校样"})
         self.db.execute("""CREATE TRIGGER reject_new_membership BEFORE INSERT ON plans

@@ -154,6 +154,46 @@ class WorklogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.command("task.save", id=task, parent_id=child)
 
+    def test_new_subtasks_require_active_ancestors_and_fit_three_levels(self):
+        root = self.task("版本发布")
+        child = self.task("上线检查", parent_id=root)
+        member = self.command("plan.save", week=self.day.isoformat(), new_task={"title":"校验签名", "parent_id":child})
+        leaf = member["task_id"]
+        for parent, status_id in ((root, root), (child, child), (child, root)):
+            for status in ("paused", "done", "dropped"):
+                with self.subTest(parent=parent, status_id=status_id, status=status):
+                    self.command("task.status", id=status_id, status=status)
+                    with self.assertRaises(ValueError):
+                        self.task("临时检查", parent_id=parent)
+                    self.command("task.status", id=status_id, status="active")
+        with self.assertRaises(ValueError):
+            self.command("plan.save", week=self.day.isoformat(), new_task={"title":"第四层", "parent_id":leaf})
+        state = self.state()
+        self.assertEqual({t["id"]:t["parent_id"] for t in state["tasks"]}, {root:None, child:root, leaf:child})
+        self.assertEqual([p["id"] for p in state["plans"]], [member["id"]])
+
+    def test_task_move_checks_descendants_and_preserves_legacy_links_on_edit(self):
+        root = self.task("验收")
+        child = self.task("接口", parent_id=root)
+        leaf = self.task("核对响应", parent_id=child)
+        target = self.task("交接")
+        with self.assertRaises(ValueError):
+            self.command("task.save", id=root, parent_id=target)
+        self.command("task.save", id=child, parent_id=target)
+        self.command("task.status", id=target, status="paused")
+        self.command("task.save", id=child, parent_id=target, title="补充接口说明")
+        # Reproduce a fourth-level link saved by versions that allowed any depth.
+        legacy = self.task("旧检查项")
+        self.db.execute("UPDATE tasks SET parent_id=? WHERE id=?", (leaf, legacy))
+        self.command("task.save", id=legacy, parent_id=leaf, title="历史检查项")
+        with self.assertRaises(ValueError):
+            self.task("更深的检查项", parent_id=legacy)
+        state = self.state()
+        self.assertEqual({t["id"]:t["parent_id"] for t in state["tasks"]},
+                         {root:None, child:target, leaf:child, target:None, legacy:leaf})
+        self.command("task.save", id=legacy, parent_id=root)
+        self.assertEqual(next(t["parent_id"] for t in self.state()["tasks"] if t["id"] == legacy), root)
+
     def test_weekly_plan_membership_uses_task_fields_and_only_selected_weeks(self):
         task = self.task("发布验收", due="2026-12-04")
         first = self.command("plan.save", task_id=task)

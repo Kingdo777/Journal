@@ -9,6 +9,7 @@ STATUSES = (*OPEN, "dropped", "done")
 KINDS = ("short", "long", "ongoing", "recurring")
 FIRST_DAY = date(2025, 1, 1)
 LAST_DAY = date(2036, 12, 31)
+MAX_TASK_LEVEL = 3
 
 
 def init(db):
@@ -166,6 +167,38 @@ def _switch_schedule(db, old, task):
                       VALUES (?,?,?,?)""", (task["id"], today, *schedule(task)))
 
 
+def _check_task_parent(db, old, parent_id):
+    # Editing an existing task does not change its historical placement.
+    if parent_id == old.get("parent_id"):
+        return
+    if parent_id is not None and not isinstance(parent_id, str):
+        raise ValueError("请选择有效父任务")
+    level = 1
+    seen = {old.get("id")}
+    while parent_id:
+        if parent_id in seen:
+            raise ValueError("父子任务不能循环关联")
+        seen.add(parent_id)
+        level += 1
+        if level > MAX_TASK_LEVEL:
+            raise ValueError("任务最多支持到二级子任务")
+        parent = _one(db, "tasks", parent_id, "上级任务")
+        if parent["status"] != "active":
+            raise ValueError("所选上级及其上级任务都须处于进行中状态")
+        parent_id = parent["parent_id"]
+    if old:
+        # Moving a branch also moves all of its descendants down or up.
+        too_deep = db.execute("""WITH RECURSIVE branch(id, level) AS (
+                SELECT ?, ?
+                UNION ALL
+                SELECT t.id, b.level + 1 FROM tasks t JOIN branch b ON t.parent_id=b.id
+                WHERE b.level <= ?
+            ) SELECT 1 FROM branch WHERE level > ? LIMIT 1""",
+            (old["id"], level, MAX_TASK_LEVEL, MAX_TASK_LEVEL)).fetchone()
+        if too_deep:
+            raise ValueError("移动后会超过二级子任务的层级限制")
+
+
 def _save_task(db, data):
     old = _one(db, "tasks", data.get("id"), "任务") if data.get("id") else {}
     _check_version(old, data)
@@ -174,16 +207,10 @@ def _save_task(db, data):
     if kind not in KINDS:
         raise ValueError("请选择有效的任务类型")
     task_id = old.get("id") or _id()
-    parent = values.get("parent_id") or None
-    current = parent
-    seen = {task_id}
-    while current:
-        if not isinstance(current, str):
-            raise ValueError("请选择有效父任务")
-        if current in seen:
-            raise ValueError("父子任务不能循环关联")
-        seen.add(current)
-        current = _one(db, "tasks", current, "父任务")["parent_id"]
+    parent = values.get("parent_id")
+    if parent == "":
+        parent = None
+    _check_task_parent(db, old, parent)
     anchor, interval, auto = None, None, False
     if kind == "recurring":
         auto = values.get("auto_plan", False)
