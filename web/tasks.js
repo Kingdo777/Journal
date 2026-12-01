@@ -129,16 +129,48 @@ function includeTaskAncestors(ordered,ids) {
     if(depth && ids.has(task.id))ids.add(task.parent_id);
   }
 }
-function taskChoices(tasks,selected,include=()=>true) {
+const taskLevels=[['task_root','一级任务'],['task_child','子任务'],['task_grandchild','二级子任务']];
+function taskPickerFields() {
+  return taskLevels.map(([name,label],level)=>selectField(name,label,'',level===0?'required':'',level>0)).join('');
+}
+function bindTaskPicker(form,tasks,eligibleIds,preferredId='') {
   const ordered=taskOrder(tasks,(a,b)=>a.title.localeCompare(b.title,'zh-CN'));
-  const eligible=new Set(tasks.filter(include).map(task=>task.id));
-  const visible=new Set(eligible);
+  const visible=new Set(eligibleIds);
   includeTaskAncestors(ordered,visible);
-  return ordered.filter(({task})=>visible.has(task.id)).map(({task,depth})=>{
-    const label=(depth?'　'.repeat(depth)+'↳ ':'')+task.title;
-    return eligible.has(task.id)?option(task.id,label,selected)
-      :'<option value="" disabled>'+esc(label)+'</option>';
-  }).join('');
+  const byParent=new Map(), branch=[];
+  let initial=[];
+  for(const {task,depth} of ordered){
+    branch[depth]=task;
+    if(!visible.has(task.id))continue;
+    const level=Math.min(depth,taskLevels.length-1);
+    const eligible=eligibleIds.has(task.id);
+    if(level===taskLevels.length-1 && !eligible)continue;
+    const parent=level?branch[level-1].id:null;
+    if(!byParent.has(parent))byParent.set(parent,[]);
+    // Older journals can have deeper tasks. Keep their exact IDs under the last picker.
+    const name=branch.slice(level,depth+1).map(t=>t.title).join(' › ');
+    byParent.get(parent).push({id:task.id,name:eligible?name:name+'（选择下级）'});
+    if(task.id===preferredId && eligible)initial=branch.slice(0,level).map(t=>t.id).concat(task.id);
+  }
+  const fields=taskLevels.map(([name])=>form.elements[name]);
+  function update(start,selection=[]){
+    for(let i=start;i<fields.length;i++){
+      const field=fields[i], parent=i?fields[i-1].value:null;
+      const choices=byParent.get(parent)||[];
+      const hidden=i>0 && !choices.length;
+      field.closest('label').hidden=field.disabled=hidden;
+      field.required=!hidden && !eligibleIds.has(parent);
+      const prompt=field.required?'请选择'+taskLevels[i][1]:'使用上一级任务';
+      field.innerHTML=hidden?'':option('',prompt,selection[i]||'')+
+        choices.map(t=>option(t.id,t.name,selection[i])).join('');
+    }
+  }
+  fields.forEach((field,i)=>{field.onchange=()=>update(i+1);});
+  update(0,initial);
+  return ()=>{
+    const id=fields[2].value||fields[1].value||fields[0].value;
+    return eligibleIds.has(id)?id:'';
+  };
 }
 
 function canAddChild(task,byId) {
@@ -278,31 +310,38 @@ export function weeklyTaskTree(tasks,plans) {
   return roots;
 }
 
-export function renderTaskTree(branches,renderRow) {
+export function renderTaskTree(branches,renderRow,expanded=null) {
   function renderBranch(branch) {
     const {task,children}=branch;
     const row=renderRow(branch);
-    const group=children.length?'<ul class="week-task-children" role="list" aria-label="'+esc(task.title)+'的子任务">'+children.map(renderBranch).join('')+'</ul>':'';
+    const disclosure=expanded?' id="week-children-'+esc(task.id)+'"'+(expanded.has(task.id)?'':' hidden'):'';
+    const group=children.length?'<ul class="week-task-children" role="list" aria-label="'+esc(task.title)+'的子任务"'+disclosure+'>'+children.map(renderBranch).join('')+'</ul>':'';
     return '<li'+(children.length?' class="week-task-group"':'')+'>'+row+group+'</li>';
   }
   return branches.length?'<ul class="week-task-tree" role="list">'+branches.map(renderBranch).join('')+'</ul>':'';
 }
 
+const expandedWeeklyTasks=new Map();
+
 function weeklyTaskList(ctx,week,pendingStatuses=new Map()) {
   const {tasks,plans,entries}=data(ctx);
   const weekly=plans.filter(plan=>plan.week===week);
   if(!weekly.length)return emptyPlan();
+  if(!expandedWeeklyTasks.has(week))expandedWeeklyTasks.set(week,new Set());
+  const expanded=expandedWeeklyTasks.get(week);
   const progressCounts=new Map();
   for(const entry of entries)progressCounts.set(entry.plan_id,(progressCounts.get(entry.plan_id)||0)+1);
   return renderTaskTree(weeklyTaskTree(tasks,weekly),({task,plan,children})=>{
     const heading=plan?itemButton('goto-task',task.title,task.id):esc(task.title);
-    const title='<div class="tw-plan-title">'+(children.length?icon('archive'):'')+'<div>'+heading+taskTimes(task)+'</div></div>';
+    const toggle=children.length?'<button type="button" class="tw-tree-toggle" data-week-branch="'+esc(task.id)+
+      '" aria-expanded="'+expanded.has(task.id)+'" aria-controls="week-children-'+esc(task.id)+'" aria-label="「'+esc(task.title)+'」的子任务">'+icon('arrow')+'</button>':'';
+    const title='<div class="tw-plan-title">'+toggle+'<div>'+heading+taskTimes(task)+'</div></div>';
     return plan?'<div class="tw-plan-row">'+title+
       '<span class="tw-plan-count">'+(progressCounts.get(plan.id)||0)+' 条进展</span>'+
       statusSelect(task,pendingStatuses.get(task.id))+
       button('new-plan-entry','新增进展','plus',false,'data-id="'+esc(task.id)+'" aria-haspopup="dialog" aria-label="为「'+esc(task.title)+'」新增进展"')+'</div>':
       '<div class="tw-plan-parent">'+title+'</div>';
-  });
+  },expanded);
 }
 
 export function renderPlan(ctx) {
@@ -340,8 +379,9 @@ function inputField(name,title,type,value='',props='') {
   if(type==='date')props=dateBounds+' '+props;
   return '<label class="tw-field"><span>'+esc(title)+'</span><input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+props+'></label>';
 }
-function selectField(name,title,options,props='') {
-  return '<label class="tw-field"><span>'+esc(title)+'</span><select name="'+name+'" '+props+'>'+options+'</select></label>';
+function selectField(name,title,options,props='',initiallyHidden=false) {
+  return '<label class="tw-field"'+(initiallyHidden?' hidden':'')+'><span>'+esc(title)+'</span>'+
+    '<select name="'+name+'"'+(initiallyHidden?' disabled':'')+' '+props+'>'+options+'</select></label>';
 }
 function taskDetailField(value='') {
   return '<label class="tw-field"><span>任务详情</span><textarea rows="3" name="detail">'+esc(value)+'</textarea></label>';
@@ -376,7 +416,8 @@ function bindAttachments(ctx,form,existing) {
   };
 }
 function parentFields() {
-  return selectField('parent_root','所属一级任务','')+selectField('parent_child','所属二级任务（可选）','');
+  return selectField('parent_root','所属一级任务（可选）','')+
+    selectField('parent_child','所属二级任务（可选）','','',true);
 }
 function bindParentFields(form,tasks,editing=null,preferredParent=null) {
   const root=form.elements.parent_root, child=form.elements.parent_child;
@@ -395,7 +436,7 @@ function bindParentFields(form,tasks,editing=null,preferredParent=null) {
   const parentId=editing?editing.parent_id:preferredParent;
   const selected=candidates.find(row=>row.task.id===parentId)?.task;
   const initialRoot=selected?.parent_id||selected?.id||'';
-  root.innerHTML=(height<=2 || !parentId?option('','独立任务',initialRoot):'')
+  root.innerHTML=(height<=2 || !parentId?option('','作为一级任务',initialRoot):'')
     +candidates.filter(({task})=>!task.parent_id).map(({task})=>option(task.id,task.title,initialRoot)).join('');
   if(editing && parentId && !selected){
     // Keeping a historical parent is valid even if it can no longer accept children.
@@ -404,8 +445,8 @@ function bindParentFields(form,tasks,editing=null,preferredParent=null) {
   }
   function updateChildren(selectedChild='') {
     const children=candidates.filter(({task})=>task.parent_id && task.parent_id===root.value);
-    child.innerHTML=option('','直接归入一级任务',selectedChild)
-      +children.map(({task})=>option(task.id,task.title,selectedChild)).join('');
+    child.innerHTML=children.length?option('','直接归入所选一级任务',selectedChild)
+      +children.map(({task})=>option(task.id,task.title,selectedChild)).join(''):'';
     child.closest('label').hidden=child.disabled=!children.length;
   }
   root.onchange=()=>updateChildren();
@@ -479,23 +520,24 @@ export function openTask(ctx, task=null, parentId=null) {
 export function openPlan(ctx) {
   const {tasks,plans}=data(ctx), week=selectedWeek(ctx);
   const joined=new Set(plans.filter(p=>p.week===week).map(p=>p.task_id));
-  const choices=taskChoices(tasks,'',t=>t.status==='active'&&!joined.has(t.id));
-  const mode=choices?'<div class="tw-plan-mode" role="group" aria-label="添加方式">'+
+  const eligible=new Set(tasks.filter(t=>t.status==='active'&&!joined.has(t.id)).map(t=>t.id));
+  const hasChoices=eligible.size>0;
+  const mode=hasChoices?'<div class="tw-plan-mode" role="group" aria-label="添加方式">'+
     '<label><input type="radio" name="mode" value="existing" checked> 选择已有任务</label>'+
     '<label><input type="radio" name="mode" value="create"> 新建任务</label></div>':'';
-  const select=choices?'<fieldset class="tw-plan-fields" data-existing-task>'+
-    selectField('task_id','进行中的任务或子任务',option('','选择任务','')+choices,'required')+'</fieldset>':'';
-  const create='<fieldset class="tw-plan-fields" data-create-task'+(choices?' disabled hidden':'')+'>'+
+  const select=hasChoices?'<fieldset class="tw-plan-fields" data-existing-task>'+taskPickerFields()+'</fieldset>':'';
+  const create='<fieldset class="tw-plan-fields" data-create-task'+(hasChoices?' disabled hidden':'')+'>'+
     inputField('title','新任务名称','text','','required')+
     taskDetailField()+
     selectField('kind','任务类型',Object.entries(KINDS).map(([k,v])=>option(k,v,'short')).join(''))+
     parentFields()+attachmentField()+'</fieldset>';
   const clientToken=submissionToken();
-  const {form,closed}=formDialog(choices?'添加周计划':'新建任务并加入周计划',mode+select+create,'加入周计划',async f=>{
+  const {form,closed}=formDialog(hasChoices?'添加周计划':'新建任务并加入周计划',mode+select+create,'加入周计划',async f=>{
     const el=f.elements;
     const payload={week};
-    if(choices&&el.mode.value==='existing'){
-      payload.task_id=el.task_id.value;
+    if(hasChoices&&el.mode.value==='existing'){
+      payload.task_id=selectedTask();
+      if(!payload.task_id)throw Error('请选择要加入周计划的任务。');
     }else{
       const title=el.title.value.trim();
       if(!title)throw Error('请输入新任务名称。');
@@ -508,13 +550,14 @@ export function openPlan(ctx) {
   });
   const saveAttachments=bindAttachments(ctx,form);
   const selectedParent=bindParentFields(form,tasks);
-  if(choices){
+  const selectedTask=hasChoices?bindTaskPicker(form,tasks,eligible):null;
+  if(hasChoices){
     const existing=form.querySelector('[data-existing-task]'), fresh=form.querySelector('[data-create-task]');
     for(const radio of form.elements.mode)radio.onchange=()=>{
       const create=form.elements.mode.value==='create';
       existing.hidden=existing.disabled=create;
       fresh.hidden=fresh.disabled=!create;
-      (create?form.elements.title:form.elements.task_id).focus();
+      (create?form.elements.title:form.elements.task_root).focus();
     };
   }
   return closed;
@@ -526,14 +569,14 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
   const clientToken=submissionToken();
   const tasked=state.plans.find(p=>p.id===draft.plan_id)?.task_id||draft.task_id||preferredTaskId||'';
   const body=inputField('day','实际工作日期','date',originalDay,'required')+
-    '<div class="tw-field-line">'+selectField('task_id','所属任务','','required')+
+    '<div class="tw-field-line">'+taskPickerFields()+
     '<button class="tw-link" type="button" data-form-newtask>新建任务</button></div>'+
     inputField('title','进展标题','text',draft.title||'','required placeholder="用一句话记录本次成果"')+
     '<label class="tw-check tw-key-check"><input name="is_key" type="checkbox"'+(draft.is_key?' checked':'')+'> 标为关键进展</label>'+
     '<label class="tw-field"><span>具体内容</span><textarea rows="4" name="detail" placeholder="可补充过程、结果或阻塞">'+esc(draft.detail||'')+'</textarea></label>'+
     attachmentField();
   const {dialog,form,closed,showError}=formDialog(editing?'编辑进展':'添加进展',body,editing?'保存修改':'保存进展',async f=>{
-    const el=f.elements, task=el.task_id.value, week=monday(el.day.value);
+    const el=f.elements, task=selectedTask(), week=monday(el.day.value);
     if(!task)throw Error('请选择所属任务。');
     const selected=state.plans.find(p=>p.week===week&&p.task_id===task);
     if(!el.title.value.trim())throw Error('请填写进展标题。');
@@ -550,26 +593,26 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
   });
   const el=form.elements;
   const saveAttachments=bindAttachments(ctx,form,draft.attachments);
-  function updateTasks(wanted){
+  function taskSelection(wanted){
     const week=monday(clampDay(el.day.value)||clampDay(originalDay)||clampDay(ctx.today));
-    const members=new Set(state.plans.filter(p=>p.week===week).map(p=>p.task_id));
-    const choices=taskChoices(state.tasks,wanted,t=>t.status==='active'||members.has(t.id));
-    el.task_id.innerHTML=option('','选择任务或子任务','')+choices;
-    el.task_id.value=wanted;
-    if(el.task_id.selectedIndex<0)el.task_id.value='';
+    const eligible=new Set(state.plans.filter(p=>p.week===week).map(p=>p.task_id));
+    for(const task of state.tasks){
+      if(task.status==='active')eligible.add(task.id);
+    }
+    return bindTaskPicker(form,state.tasks,eligible,wanted);
   }
-  el.day.onchange=()=>updateTasks(el.task_id.value);
+  let selectedTask=taskSelection(tasked);
+  el.day.onchange=()=>{selectedTask=taskSelection(selectedTask());};
   form.querySelector('[data-form-newtask]').onclick=async()=>{
     try{
       if(!el.day.reportValidity())return;
       const result=await openTask({...ctx,state});
       if(result?.id&&dialog.isConnected){
         state=await ctx.api('state',{day:el.day.value||originalDay});
-        updateTasks(result.id);
+        selectedTask=taskSelection(result.id);
       }
     }catch(e){showError(message(e));}
   };
-  updateTasks(tasked);
   return closed;
 }
 
@@ -606,7 +649,20 @@ export function bindTasks(ctx) {
   const pendingStatuses=new Map();
   const updateLibrary=page.querySelector('.tw-workbench')?bindLibrary(ctx,page,pendingStatuses):null;
   const week=page.querySelector('#tw-plan-week');
-  if(week)week.onchange=()=>{if(week.reportValidity()&&inRange(week.value))ctx.go('plan',{day:week.value});};
+  if(week){
+    week.onchange=()=>{if(week.reportValidity()&&inRange(week.value))ctx.go('plan',{day:week.value});};
+    page.querySelector('.tw-plan-content').onclick=ev=>{
+      const toggle=ev.target.closest('[data-week-branch]');
+      if(!toggle)return;
+      const group=document.getElementById(toggle.getAttribute('aria-controls'));
+      const expanded=expandedWeeklyTasks.get(selectedWeek(ctx));
+      const open=group.hidden;
+      if(open)expanded.add(toggle.dataset.weekBranch);
+      else expanded.delete(toggle.dataset.weekBranch);
+      group.hidden=!open;
+      toggle.setAttribute('aria-expanded',String(open));
+    };
+  }
   page.onchange=async event=>{
     const control=event.target;
     if(control.dataset.twChange!=='task-status' || !ctx.isCurrent())return;
