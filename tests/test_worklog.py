@@ -169,6 +169,42 @@ class WorklogTests(unittest.TestCase):
         self.assertEqual([p["occurrences"] for p in scheduled], [["2036-12-31"]])
         self.assertEqual(reports.build(self.db, "year", "2036-12-31")["upcoming"], [])
 
+    def test_legacy_version_tokens_can_be_used_to_update_tasks(self):
+        for stamp in ("2099-01-01 16:59:59.999999", "2099-01-01T16:59:59.999999Z",
+                      "2099-01-02T00:59:59.999999+08:00"):
+            with self.subTest(stamp=stamp):
+                task = self.task()
+                self.db.execute("UPDATE tasks SET updated_at=? WHERE id=?", (stamp, task))
+                result = self.command("task.status", id=task, status="done", expected_updated_at=stamp)
+                self.assertEqual(result["updated_at"], "2099-01-01T17:00:00.000000+00:00")
+                with self.assertRaisesRegex(ValueError, "已被更新"):
+                    self.command("task.status", id=task, status="active", expected_updated_at=stamp)
+
+    def test_mixed_timestamp_formats_are_ordered_by_instant(self):
+        task = self.task()
+        plan = self.plan(task)
+        entry = self.command("entry.save", plan_id=plan, day=self.day.isoformat(), title="联调")["id"]
+        earlier = "2026-11-30T18:00:00+08:00"
+        later = "2026-11-30 12:00:00"
+        self.db.execute("UPDATE tasks SET created_at=?, updated_at=? WHERE id=?", (earlier, earlier, task))
+        self.db.execute("UPDATE plans SET updated_at=? WHERE id=?", (later, plan))
+        self.db.execute("UPDATE entries SET created_at=? WHERE id=?", (later, entry))
+        self.db.executemany("""INSERT INTO events(id,task_id,day,before,after,created_at)
+                            VALUES(?,?,?,?,?,?)""", [
+            ("pause", task, self.day.isoformat(), "active", "paused", earlier),
+            ("finish", task, self.day.isoformat(), "paused", "done", later),
+        ])
+        self.db.execute("UPDATE tasks SET status='done' WHERE id=?", (task,))
+
+        state = self.state()
+        historical, = state["tasks"]
+        self.assertEqual(historical["created_at"], "2026-11-30T10:00:00.000000+00:00")
+        self.assertEqual(historical["completed_at"], "2026-11-30T12:00:00.000000+00:00")
+        self.assertEqual([event["id"] for event in state["events"]], ["finish", "pause"])
+        self.assertEqual(state["entries"][0]["created_at"], historical["completed_at"])
+        self.assertEqual(state["plans"][0]["updated_at"], later)
+        self.assertEqual(historical["updated_at"], earlier)
+
     def test_completion_time_tracks_the_current_done_transition(self):
         saved = self.command("task.save", title="发布", status="done")
         task_id, first = saved["id"], saved["updated_at"]

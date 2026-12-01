@@ -1,6 +1,7 @@
 """Tasks, weekly plan memberships and the confirmed progress journal."""
 import json
 from datetime import date, datetime, timedelta, timezone
+from operator import itemgetter
 from uuid import uuid4
 
 
@@ -74,10 +75,20 @@ def _init_schema(db):
         db.execute("ALTER TABLE entries ADD COLUMN is_key INTEGER NOT NULL DEFAULT 0 CHECK(is_key IN (0,1))")
 
 
+def _utc_timestamp(value):
+    """Legacy timestamps without an offset were recorded in UTC."""
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    instant = datetime.fromisoformat(value)
+    if instant.tzinfo is None:
+        return instant.replace(tzinfo=timezone.utc)
+    return instant.astimezone(timezone.utc)
+
+
 def _now(previous=None):
     instant = datetime.now(timezone.utc)
     if previous:
-        last = datetime.fromisoformat(previous)
+        last = _utc_timestamp(previous)
         if instant <= last:
             instant = last + timedelta(microseconds=1)
     return instant.isoformat(timespec="microseconds")
@@ -386,7 +397,7 @@ def _membership_views(rows, tasks):
         if key not in memberships:
             task = tasks[row["task_id"]]
             memberships[key] = dict(row, title=task["title"], due=task["due"], status=task["status"],
-                                    updated_at=max(row["updated_at"], task["updated_at"]),
+                                    updated_at=max(row["updated_at"], task["updated_at"], key=_utc_timestamp),
                                     occurrence=None, occurrences=[])
         member = memberships[key]
         aliases[row["id"]] = member["id"]
@@ -573,11 +584,20 @@ def _plan_views(db, day, tasks, task_id=None):
     return _membership_views(rows, tasks)
 
 
+def _with_utc_creation(rows):
+    for row in rows:
+        record = dict(row)
+        # Keep the stored updated_at string intact for optimistic locking.
+        record["created_at"] = _utc_timestamp(record["created_at"]).isoformat(timespec="microseconds")
+        yield record
+
+
 def _state(db, day):
     day = work_date(day)
     _sync(db)
-    tasks = [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY created_at")]
-    events = [dict(row) for row in db.execute("SELECT * FROM events ORDER BY created_at DESC, rowid DESC")]
+    tasks = sorted(_with_utc_creation(db.execute("SELECT * FROM tasks")), key=itemgetter("created_at"))
+    events = sorted(_with_utc_creation(db.execute("SELECT * FROM events ORDER BY rowid DESC")),
+                    key=itemgetter("created_at"), reverse=True)
     latest_events = {event["task_id"]: event for event in reversed(events)}
     for task in tasks:
         task["auto_plan"] = bool(task["auto_plan"])
@@ -587,7 +607,8 @@ def _state(db, day):
         task["completed_at"] = (latest["created_at"]
                                 if task["status"] == "done" and latest and latest["after"] == "done" else None)
     plans, aliases = _plan_views(db, day, {task["id"]: task for task in tasks})
-    entries = [dict(row) for row in db.execute("SELECT * FROM entries ORDER BY day DESC,created_at DESC")]
+    entries = sorted(_with_utc_creation(db.execute("SELECT * FROM entries")),
+                     key=itemgetter("day", "created_at"), reverse=True)
     for entry in entries:
         entry["plan_id"] = aliases[entry["plan_id"]]
         entry["attachments"] = json.loads(entry["attachments"])
