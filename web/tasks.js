@@ -101,6 +101,36 @@ function taskChoices(tasks,selected,include=()=>true) {
     .map(({task,path})=>option(task.id,path,selected)).join('');
 }
 
+const collapsedTasks=new Set();
+
+function taskListHTML(ordered,matches,filtered) {
+  if(!matches.length)return '<p class="tw-empty-filter">没有匹配的任务</p>';
+  const included=new Set(matches.map(({task})=>task.id));
+  const roots=[], levels=[roots];
+  for(const row of ordered){
+    const siblings=levels[row.depth];
+    // An unmatched ancestor passes matching descendants up to the nearest visible parent.
+    if(!included.has(row.task.id)){levels[row.depth+1]=siblings;continue;}
+    const children=[];
+    siblings.push({row,children});
+    levels[row.depth+1]=children;
+  }
+
+  function branch({row,children},level){
+    const {task,path,depth}=row;
+    const meta=[KINDS[task.kind],task.due?'截止 '+task.due:''].filter(Boolean).join(' · ');
+    const id=esc(task.id), title=esc(task.title);
+    const expanded=filtered || !collapsedTasks.has(task.id);
+    const groupId='tw-children-'+id;
+    const toggle=children.length?'<button type="button" class="tw-tree-toggle" data-branch="'+id+'" aria-controls="'+groupId+'" aria-expanded="'+expanded+'" aria-label="'+(expanded?'收起':'展开')+'「'+title+'」的子任务">'+icon('arrow')+'</button>':'';
+    const select='<button type="button" class="tw-tree-row" data-id="'+id+'" title="'+esc(path)+'">'+
+      icon(depth?'branch':'archive')+'<span class="tw-row-copy"><strong>'+title+'</strong><small>'+esc(meta)+'</small></span>'+statusBadge(task.status)+'</button>';
+    const group=children.length?'<div class="tw-tree-children" id="'+groupId+'"'+(expanded?'':' hidden')+'>'+children.map(child=>branch(child,level+1)).join('')+'</div>':'';
+    return '<div class="tw-branch"><div class="tw-branch-head" style="--level:'+Math.min(4,level)+'">'+toggle+select+'</div>'+group+'</div>';
+  }
+  return roots.map(root=>branch(root,0)).join('');
+}
+
 export function renderTasks(ctx) {
   const {tasks}=data(ctx);
   const header='<header class="tw-page-head"><div><h1>任务库</h1><p>'+tasks.length+' 项任务，'+tasks.filter(t=>t.status==='active').length+' 项进行中</p></div>'+button('new-task','新建任务','plus',true)+'</header>';
@@ -465,6 +495,19 @@ function bindLibrary(ctx,page) {
     select.disabled=!options.length;
   }
 
+  function setExpanded(toggle,expanded) {
+    const id=toggle.dataset.branch;
+    const group=document.getElementById(toggle.getAttribute('aria-controls'));
+    group.hidden=!expanded;
+    toggle.setAttribute('aria-expanded',String(expanded));
+    const title=toggle.nextElementSibling.querySelector('strong').textContent;
+    toggle.setAttribute('aria-label',(expanded?'收起':'展开')+'「'+title+'」的子任务');
+    if(results.hidden){
+      if(expanded)collapsedTasks.delete(id);
+      else collapsedTasks.add(id);
+    }
+  }
+
   function filter(periodSelection,initial=false) {
     const period=taskPeriod(periodSelection);
     periodOptions(year,'全部年份',period.years,period.year);
@@ -476,11 +519,7 @@ function bindLibrary(ctx,page) {
       && (!filters.kind||task.kind===filters.kind) && (!filters.status||task.status===filters.status) && period.matches(task));
     results.hidden=!Object.values(filters).some(Boolean);
     count.textContent='找到 '+matches.length+' 项任务';
-    list.innerHTML=matches.map(({task,depth,path})=>{
-      const meta=[KINDS[task.kind],task.due?'截止 '+task.due:''].filter(Boolean).join(' · ');
-      return '<button type="button" class="tw-tree-row" data-id="'+esc(task.id)+'" title="'+esc(path)+'" style="--level:'+Math.min(4,depth)+'">'+
-        icon(depth?'branch':'archive')+'<span class="tw-row-copy"><strong>'+esc(task.title)+'</strong><small>'+esc(meta)+'</small></span>'+statusBadge(task.status)+'</button>';
-    }).join('')||'<p class="tw-empty-filter">没有匹配的任务</p>';
+    list.innerHTML=taskListHTML(ordered,matches,!results.hidden);
     const wanted=initial?ctx.id:current?.id;
     const missing=initial && wanted && !ctx.state.tasks.some(t=>t.id===wanted);
     const selected=matches.find(row=>row.task.id===wanted) || (!missing && matches[0]);
@@ -497,6 +536,11 @@ function bindLibrary(ctx,page) {
   week.onchange=apply;
   clear.onclick=()=>{query.value=kind.value=status.value='';filter({});query.focus();};
   list.onclick=event=>{
+    const toggle=event.target.closest('.tw-tree-toggle');
+    if(toggle){
+      setExpanded(toggle,toggle.getAttribute('aria-expanded')==='false');
+      return;
+    }
     const row=event.target.closest('.tw-tree-row');
     if(!row)return;
     workbench.dataset.detail='true';
@@ -511,6 +555,13 @@ function bindLibrary(ctx,page) {
   };
   filter(ctx.taskFilters,true);
   const selectedRow=list.querySelector('[aria-current]');
+  if(ctx.id && selectedRow){
+    let hidden=selectedRow.closest('.tw-tree-children[hidden]');
+    while(hidden){
+      setExpanded(hidden.previousElementSibling.querySelector('.tw-tree-toggle'),true);
+      hidden=hidden.parentElement.closest('.tw-tree-children[hidden]');
+    }
+  }
   if(ctx.id && selectedRow && list.clientHeight){
     const offset=selectedRow.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom;
     if(offset>0)list.scrollTop+=offset;

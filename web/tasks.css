@@ -89,10 +89,22 @@
   display:grid;align-content:start;min-height:0;
   overflow-y:auto;scroll-padding-block:5px;padding:5px
 }
+.tw-branch-head {
+  display:grid;grid-template-columns:26px minmax(0,1fr);align-items:center;
+  padding-inline-start:calc(var(--level,0) * 11px)
+}
+.tw-tree-toggle {
+  grid-column:1;grid-row:1;display:grid;place-items:center;
+  width:26px;height:30px;padding:0;border:0;border-radius:5px;background:transparent;color:#50695d
+}
+.tw-tree-toggle:hover {background:#e3ede6}
+.tw-tree-toggle .tw-icon {width:14px;height:14px}
+.tw-tree-toggle[aria-expanded=true] .tw-icon {transform:rotate(90deg)}
 .tw-tree-row {
+  grid-column:2;grid-row:1;
   display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:7px;
   width:100%;align-items:start;text-align:left;border:1px solid transparent;border-radius:6px;
-  background:transparent;color:var(--tw-ink);padding:9px 8px;padding-inline-start:calc(8px + var(--level,0) * 11px);
+  background:transparent;color:var(--tw-ink);padding:9px 8px;
   text-decoration:none
 }
 .tw-tree-row>.tw-icon {margin-top:3px;width:15px;height:15px;color:#6a7e72}
@@ -197,6 +209,8 @@ a.tw-file:hover {border-color:#7a9e87}
   .tw-workbench:not([data-detail="true"])>.tw-task-canvas {display:none}
   .tw-tree {position:static;max-height:none;border-inline-end:0;border-radius:10px}
   .tw-library-tools {padding:12px;gap:6px}
+  .tw-branch-head {grid-template-columns:32px minmax(0,1fr)}
+  .tw-tree-toggle {width:32px;height:36px}
   .tw-tree-row {padding-block:7px}
   .tw-task-canvas {scroll-margin-block-start:12px}
   .tw-mobile-list {display:inline-flex;min-height:32px;margin-bottom:8px}
