@@ -129,32 +129,6 @@ a.entry-download{display:inline-flex;align-items:baseline;gap:4px;max-width:100%
 }
 .week-day > .week-day-note,.week-day > .week-day-empty{margin:0 var(--day-padding) 12px}
 .week-day-note .ico{width:17px;height:17px}
-.week-day-actions{
-  display:flex;
-  flex-wrap:wrap;
-  gap:6px;
-  margin-top:auto;
-  padding:0 var(--day-padding) 12px;
-}
-.week-day-actions:empty{padding:0}
-.week-day-action{
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-  gap:5px;
-  max-width:100%;
-  min-height:28px;
-  padding:3px 8px;
-  border:1px solid #d6e1d9;
-  border-radius:6px;
-  color:#385b4f;
-  background:#fff;
-  font-size:12px;
-  line-height:1.5;
-}
-.week-day-action .ico{width:14px;height:14px}
-.week-day-action:hover:enabled{background:#f1f6f3;border-color:#93b5a5}
-.week-day-action:active:enabled{background:#e4eee7}
 .week-day.is-past .week-day-weekday{color:#47574f}
 .week-day.is-future{border-style:dashed;border-color:#ccd8d1;background:#f4f7f5}
 .week-day.is-future .week-day-weekday{color:#52675b}
@@ -182,30 +156,3 @@ a.entry-download{display:inline-flex;align-items:baseline;gap:4px;max-width:100%
   font-weight:650;
 }
 .week-day.is-today .week-day-badge::before{content:"";width:5px;height:5px;background:currentColor;border-radius:50%}
-
-@media(prefers-reduced-motion:no-preference){
-  .week-day.just-rested .week-day-note{position:relative}
-  .week-day.just-rested .week-day-note .ico{animation:rest-day-nod .45s ease-out;transform-origin:50% 75%}
-  .week-day.just-rested .week-day-note::after{
-    content:"";
-    position:absolute;
-    top:calc(50% - 1.5px);
-    left:7px;
-    width:3px;
-    height:3px;
-    border-radius:50%;
-    box-shadow:-11px -8px #a087ba,0 -14px #c99d51,12px -6px #a087ba,9px 8px #71a594,-9px 8px #c99d51;
-    opacity:0;
-    pointer-events:none;
-    animation:rest-day-sparks .48s ease-out;
-  }
-  @keyframes rest-day-nod{
-    35%{transform:translateY(-3px) rotate(-14deg)}
-    70%{transform:translateY(1px) rotate(7deg)}
-  }
-  @keyframes rest-day-sparks{
-    0%{transform:scale(.3);opacity:0}
-    28%{opacity:1}
-    100%{transform:scale(1.5);opacity:0}
-  }
-}

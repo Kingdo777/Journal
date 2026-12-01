@@ -15,7 +15,6 @@ const paths = {
   download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   moon:'<path d="M20 14a8.5 8.5 0 0 1-10-11A9 9 0 1 0 20 14Z"/>',
   coffee:'<path d="M4 10h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM16 11h2a3 3 0 0 1 0 6h-2M7 3v3m4-4v4M3 22h15"/>',
-  plus:'<path d="M12 5v14M5 12h14"/>',undo:'<path d="m9 4-5 5 5 5M4 9h9a6 6 0 0 1 0 12"/>',
   back:'<path d="m14 6-6 6 6 6"/>',next:'<path d="m10 6 6 6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>'
 };
 const labels={assistant:'工作助手',home:'本周总览',tasks:'任务库',plan:'周计划',reports:'工作报告',day:'日报',week:'周报',month:'月报',year:'年报',settings:'设置'};
@@ -202,26 +201,12 @@ function weekDayCard(ctx,overview,day){
 
   const groups=dayProgressTree(ctx,overview,day,items);
   const note=resting?icon('moon')+'休息日 · 好好充电':overtime?icon('coffee')+'周末加班，辛苦啦！':'';
-  const actions=[];
-  function markButton(kind,symbol,label){
-    return '<button type="button" class="week-day-action" data-day-mark="'+kind+'">'+icon(symbol)+label+'</button>';
-  }
-  if(!future){
-    if(!resting)actions.push('<button type="button" class="week-day-action" data-day-entry>'+icon('plus')+'记进展</button>');
-    if(mark){
-      actions.push(markButton('','undo',resting?'撤销休息':'撤销加班标记'));
-    }else if(!items.length){
-      actions.push(markButton('rest','moon',today?'今天休息':'标为休息'));
-      if(weekend)actions.push(markButton('overtime','coffee','周末加班'));
-    }
-  }
   const emptyText=!items.length&&!future&&!note?'<p class="week-day-empty">暂无进展</p>':'';
   return '<article class="'+classes.join(' ')+'" data-day="'+day+'" aria-labelledby="weekday-'+day+'">'+
     '<header class="week-day-head"><h3 class="week-day-label" id="weekday-'+day+'"><span class="week-day-weekday">'+
     shortWeekday(day)+'</span><time class="week-day-date" datetime="'+day+'"'+(today?' aria-current="date"':'')+'>'+dayLabel(day)+'</time></h3>'+
     '<span class="week-day-badge">'+(today?'今天':future?'未到':'已过')+'</span></header>'+
-    '<div class="week-day-content">'+(note?'<p class="week-day-note">'+note+'</p>':'')+groups+emptyText+'</div>'+
-    (actions.length?'<footer class="week-day-actions">'+actions.join('')+'</footer>':'')+'</article>';
+    '<div class="week-day-content">'+(note?'<p class="week-day-note">'+note+'</p>':'')+groups+emptyText+'</div></article>';
 }
 function home(ctx,overview){
   const {monday,start,end,weekly,byPlan,planNumbers}=overview;
@@ -257,39 +242,11 @@ function home(ctx,overview){
     '<section class="home-card week-journal"><div class="home-card-head"><h2>每日进展</h2><a href="'+nav('day',{day:ctx.day})+'">查看日报</a></div>'+
     '<div class="week-days">'+days+'</div></section></div>';
 }
-function bindHome(ctx,overview){
+function bindHome(overview){
   view.querySelectorAll('[data-week]').forEach(button=>button.onclick=()=>{
     const delta=Number(button.dataset.week);
     go('home',delta?{day:clampDay(shift(overview.monday,delta*7))}:{});
   });
-  view.querySelector('.week-days').onclick=async event=>{
-    const button=event.target.closest('button');
-    const card=button?.closest('.week-day');
-    if(!card)return;
-    const day=card.dataset.day;
-    if(button.hasAttribute('data-day-entry')){
-      ctx.openEntry(null,null,{day});
-      return;
-    }
-    const kind=button.dataset.dayMark;
-    if(kind===undefined)return;
-    const previous=overview.marks.get(day);
-    card.querySelectorAll('button').forEach(b=>b.disabled=true);
-    try{
-      const saved=await api('day.mark',{day,kind:kind||null});
-      if(!card.isConnected)return;
-      if(saved.kind)overview.marks.set(day,saved.kind);
-      else overview.marks.delete(day);
-      const container=card.parentElement;
-      card.outerHTML=weekDayCard(ctx,overview,day);
-      const updated=container.querySelector('[data-day="'+day+'"]');
-      if(saved.kind==='rest')updated.classList.add('just-rested');
-      updated.querySelector('[data-day-mark="'+(saved.kind?'':previous)+'"]')?.focus({preventScroll:true});
-    }catch(error){
-      toast(error.message);
-      card.querySelectorAll('button').forEach(b=>b.disabled=false);
-    }
-  };
 }
 async function refresh(){
   clearTimeout(homeRollover);
@@ -316,7 +273,7 @@ async function refresh(){
     if(periods.includes(r.page))await bindReport(ctx);
     if(r.page==='settings')await bindSettings(ctx);
     if(overview){
-      bindHome(ctx,overview);
+      bindHome(overview);
       // Move the today marker (and the default week) at midnight in Shanghai.
       const dayMs=24*60*60*1000;
       const elapsed=(Date.now()+8*60*60*1000)%dayMs;
