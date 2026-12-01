@@ -1,4 +1,4 @@
-import {renderTasks, renderTask, renderPlan, bindTasks, openEntry} from './tasks.js';
+import {renderTasks, renderPlan, bindTasks, openEntry} from './tasks.js';
 import {renderReport, bindReport} from './reports.js';
 import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant} from './assistant.js';
 
@@ -15,7 +15,7 @@ const paths = {
   plus:'<path d="M12 5v14M5 12h14"/>',undo:'<path d="m9 4-5 5 5 5M4 9h9a6 6 0 0 1 0 12"/>',
   back:'<path d="m14 6-6 6 6 6"/>',next:'<path d="m10 6 6 6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>'
 };
-const labels={assistant:'工作助手',home:'本周总览',tasks:'任务库',task:'任务详情',plan:'周计划',reports:'工作报告',day:'日报',week:'周报',month:'月报',year:'年报',settings:'设置'};
+const labels={assistant:'工作助手',home:'本周总览',tasks:'任务库',plan:'周计划',reports:'工作报告',day:'日报',week:'周报',month:'月报',year:'年报',settings:'设置'};
 const statusLabel={active:'进行中',paused:'挂起',dropped:'放弃',done:'完成'};
 const periods=['day','week','month','year'];
 const view=document.querySelector('#view');
@@ -42,6 +42,7 @@ function planDeadline(plan,today){
 }
 let seq=0, toastTimeout, homeRollover;
 function nav(page,opts={}){
+  if(page==='task')page='tasks';
   if(periods.includes(page)){
     opts={period:page,...opts};
     page='reports';
@@ -52,12 +53,17 @@ function nav(page,opts={}){
 function route(){
   const raw=location.hash.slice(1).split('?'), params=new URLSearchParams(raw[1]||'');
   let page=raw[0];
+  if(page==='task'){
+    page='tasks';
+    history.replaceState(history.state,'',nav(page,Object.fromEntries(params)));
+  }
   if(periods.includes(page)){
     history.replaceState(history.state,'',nav(page,{day:params.get('day'),focus:params.get('focus')}));
   }else if(page==='reports'){
     page=periods.includes(params.get('period'))?params.get('period'):'day';
   }
   return {page:Object.hasOwn(labels,page)?page:'home',id:params.get('id'),day:params.get('day'),focus:params.get('focus'),
+    taskFilters:Object.fromEntries(['q','kind','status','year','month','week'].map(key=>[key,params.get(key)||''])),
     assistant:{taskId:params.get('task'),entryId:params.get('entry'),viewDay:params.get('viewDay'),day:params.get('day'),mode:params.get('mode')}};
 }
 async function result(response){
@@ -93,7 +99,7 @@ function top(page,day){
   document.getElementById('crumb-current').textContent=labels[section];
   document.querySelectorAll('.nav-item').forEach(a=>{
     if(a.dataset.page==='reports'&&section==='reports')a.href=nav(page,{day});
-    if(a.dataset.page===(section==='task'?'tasks':section))a.setAttribute('aria-current','page');
+    if(a.dataset.page===section)a.setAttribute('aria-current','page');
     else a.removeAttribute('aria-current');
   });
 }
@@ -254,11 +260,11 @@ async function refresh(){
     ctx.openEntry=(entry=null,task=null,initial={})=>openEntry(ctx,entry,task,initial);
     ctx.openAssistant=(opts={})=>openAssistant(ctx,opts);
     const overview=r.page==='home'?overviewWeek(ctx):null;
-    const renderer={assistant:renderAssistant,tasks:renderTasks,task:renderTask,plan:renderPlan,settings:renderSettings}[r.page]||renderReport;
+    const renderer={assistant:renderAssistant,tasks:renderTasks,plan:renderPlan,settings:renderSettings}[r.page]||renderReport;
     const html=overview?home(ctx,overview):await renderer(ctx);if(mySeq!==seq)return;
     view.innerHTML=html;
     if(r.page==='assistant')bindAssistant();
-    if(['tasks','task','plan'].includes(r.page))bindTasks(ctx);
+    if(['tasks','plan'].includes(r.page))bindTasks(ctx);
     if(periods.includes(r.page))await bindReport(ctx);
     if(r.page==='settings')await bindSettings(ctx);
     if(overview){
