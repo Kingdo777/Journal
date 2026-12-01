@@ -80,7 +80,8 @@ def state(db, day):
 
 def dispatch(db, action, data):
     if action == "state":
-        return state(db, data.get("day") or domain._today().isoformat())
+        day = data.get("day") or min(max(domain._today(), domain.FIRST_DAY), domain.LAST_DAY).isoformat()
+        return state(db, day)
     group = action.partition(".")[0]
     if group in {"task", "plan", "entry", "day"}:
         with db:

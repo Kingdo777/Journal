@@ -1,6 +1,7 @@
 import {renderTasks, renderPlan, bindTasks, openEntry} from './tasks.js';
 import {renderReport, bindReport} from './reports.js';
 import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant} from './assistant.js';
+import {MIN_DAY, MAX_DAY, clampDay, inRange, monday as week, shiftDay as shift} from './date-range.js';
 
 const paths = {
   home:'<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/>',
@@ -21,9 +22,6 @@ const periods=['day','week','month','year'];
 const view=document.querySelector('#view');
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=id=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">'+(paths[id]||'')+'</svg>';
-const dayOfDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
-function shift(day,n){const d=new Date(day+'T12:00:00');d.setDate(d.getDate()+n);return dayOfDate(d);}
-const week=day=>shift(day,-(new Date(day+'T12:00:00').getDay()+6)%7);
 const dayLabel=d=>d.slice(5).replace('-','.');
 const dateLabel=d=>Number(d.slice(5,7))+'月'+Number(d.slice(8))+'日';
 const shortWeekday=d=>'周'+'日一二三四五六'[new Date(d+'T12:00:00').getDay()];
@@ -53,13 +51,16 @@ function nav(page,opts={}){
 function route(){
   const raw=location.hash.slice(1).split('?'), params=new URLSearchParams(raw[1]||'');
   let page=raw[0];
-  if(page==='task'){
-    page='tasks';
-    history.replaceState(history.state,'',nav(page,Object.fromEntries(params)));
+  for(const key of ['day','viewDay']){
+    if(!params.has(key))continue;
+    const bounded=clampDay(params.get(key));
+    if(bounded)params.set(key,bounded);
+    else params.delete(key);
   }
-  if(periods.includes(page)){
-    history.replaceState(history.state,'',nav(page,{day:params.get('day'),focus:params.get('focus')}));
-  }else if(page==='reports'){
+  if(page==='task')page='tasks';
+  const canonical=nav(page,Object.fromEntries(params));
+  if(page && location.hash!==canonical)history.replaceState(history.state,'',canonical);
+  if(page==='reports'){
     page=periods.includes(params.get('period'))?params.get('period'):'day';
   }
   return {page:Object.hasOwn(labels,page)?page:'home',id:params.get('id'),day:params.get('day'),focus:params.get('focus'),
@@ -117,13 +118,14 @@ function groupEntries(entries,field){
 }
 function overviewWeek(ctx){
   const {plans,entries}=ctx.state;const monday=week(ctx.day),sunday=shift(monday,6);
+  const start=clampDay(monday), end=clampDay(sunday);
   const weekly=plans.filter(p=>p.week===monday).sort((a,b)=>(a.status==='done')-(b.status==='done')||(a.due||'9999').localeCompare(b.due||'9999')||a.title.localeCompare(b.title,'zh'));
   const planNumbers=new Map(weekly.map((p,index)=>[p.id,index+1]));
-  const work=entries.filter(e=>e.day>=monday&&e.day<=sunday).sort((a,b)=>
+  const work=entries.filter(e=>e.day>=start&&e.day<=end).sort((a,b)=>
     b.day.localeCompare(a.day)||
     (planNumbers.get(a.plan_id)??Number.MAX_SAFE_INTEGER)-(planNumbers.get(b.plan_id)??Number.MAX_SAFE_INTEGER)||
     b.created_at.localeCompare(a.created_at));
-  return {monday,sunday,weekly,planNumbers,plans:new Map(weekly.map(p=>[p.id,p])),
+  return {monday,start,end,weekly,planNumbers,plans:new Map(weekly.map(p=>[p.id,p])),
     byPlan:groupEntries(work,'plan_id'),byDay:groupEntries(work,'day'),
     marks:new Map((ctx.state.day_marks||[]).map(m=>[m.day,m.kind]))};
 }
@@ -189,9 +191,9 @@ function weekDayCard(ctx,overview,day){
     (actions.length?'<footer class="week-day-actions">'+actions.join('')+'</footer>':'')+'</article>';
 }
 function home(ctx,overview){
-  const {monday,sunday,weekly,byPlan,planNumbers}=overview;
+  const {monday,start,end,weekly,byPlan,planNumbers}=overview;
   const statusCount=Object.fromEntries(Object.keys(statusLabel).map(k=>[k,weekly.filter(p=>p.status===k).length]));
-  const ranges='<div class="range-control"><button type="button" data-week="-1" aria-label="上一周">'+icon('back')+'</button><button type="button" data-week="0">本周</button><button type="button" data-week="1" aria-label="下一周">'+icon('next')+'</button></div>';
+  const ranges='<div class="range-control"><button type="button" data-week="-1" aria-label="上一周"'+(start===MIN_DAY?' disabled':'')+'>'+icon('back')+'</button><button type="button" data-week="0">本周</button><button type="button" data-week="1" aria-label="下一周"'+(end===MAX_DAY?' disabled':'')+'>'+icon('next')+'</button></div>';
   const planUrl=nav('plan',{day:ctx.day});
   const list=weekly.map(p=>{
     const rows=(byPlan.get(p.id)||[]).map(entry=>{
@@ -208,8 +210,9 @@ function home(ctx,overview){
       esc(statusLabel[p.status])+'</span>'+icon('down')+'</summary><div class="goal-body">'+
       (rows?'<ul>'+rows+'</ul>':'本周暂无已确认进展。')+'</div></details>';
   }).join('');
-  const days=Array.from({length:7},(_,offset)=>weekDayCard(ctx,overview,shift(monday,offset))).join('');
-  return '<div class="home-head"><div><h1>本周总览</h1><p class="home-range">'+monday.slice(0,4)+' 年 · '+dateLabel(monday)+' — '+dateLabel(sunday)+'</p></div>'+ranges+'</div>'+
+  const days=Array.from({length:7},(_,offset)=>shift(monday,offset)).filter(inRange).map(day=>weekDayCard(ctx,overview,day)).join('');
+  const endYear=start.slice(0,4)===end.slice(0,4)?'':end.slice(0,4)+' 年 ';
+  return '<div class="home-head"><div><h1>本周总览</h1><p class="home-range">'+start.slice(0,4)+' 年 · '+dateLabel(start)+' — '+endYear+dateLabel(end)+'</p></div>'+ranges+'</div>'+
     '<div class="home-grid"><section class="home-card"><div class="home-card-head"><h2>本周计划</h2><a href="'+planUrl+'">进入周计划</a></div>'+
     (weekly.length?'<div class="goal-head"><span>任务截止日</span><span>状态</span></div>'+list:empty('本周尚未安排任务。'))+'</section>'+
     '<aside class="home-card"><div class="home-card-head"><h2>任务进度</h2></div><div class="week-count"><b>'+statusCount.done+'</b> / '+weekly.length+' 项已完成</div><div class="goal-bar">'+['done','active','paused','dropped'].filter(k=>statusCount[k]).map(k=>'<i class="'+k+'" style="flex:'+statusCount[k]+'"></i>').join('')+'</div><div class="legend">'+['active','done','paused','dropped'].map(k=>'<span class="status-tag '+k+'">'+statusLabel[k]+'<b>'+statusCount[k]+'</b></span>').join('')+'</div></aside></div>'+
@@ -219,7 +222,7 @@ function home(ctx,overview){
 function bindHome(ctx,overview){
   view.querySelectorAll('[data-week]').forEach(button=>button.onclick=()=>{
     const delta=Number(button.dataset.week);
-    go('home',delta?{day:shift(overview.monday,delta*7)}:{});
+    go('home',delta?{day:clampDay(shift(overview.monday,delta*7))}:{});
   });
   view.querySelector('.week-days').onclick=async event=>{
     const button=event.target.closest('button');
@@ -256,7 +259,7 @@ async function refresh(){
   try{
     const state=await api('state',r.day?{day:r.day}:{});
     if(mySeq!==seq)return;
-    const ctx={...r,day:r.day||state.today,today:state.today,state,esc,week,shift,nav,go,api,refresh,upload,toast,fileUrl:id=>'/files/'+encodeURIComponent(id)};
+    const ctx={...r,day:r.day||clampDay(state.today),today:state.today,state,esc,week,shift,nav,go,api,refresh,upload,toast,fileUrl:id=>'/files/'+encodeURIComponent(id)};
     ctx.openEntry=(entry=null,task=null,initial={})=>openEntry(ctx,entry,task,initial);
     ctx.openAssistant=(opts={})=>openAssistant(ctx,opts);
     const overview=r.page==='home'?overviewWeek(ctx):null;

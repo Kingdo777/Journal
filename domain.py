@@ -7,6 +7,8 @@ from uuid import uuid4
 OPEN = ("active", "paused")
 STATUSES = (*OPEN, "dropped", "done")
 KINDS = ("short", "long", "ongoing", "recurring")
+FIRST_DAY = date(2025, 1, 1)
+LAST_DAY = date(2036, 12, 31)
 
 
 def init(db):
@@ -102,6 +104,15 @@ def _monday(day):
     return day - timedelta(days=day.weekday())
 
 
+def work_date(value, label="日期", optional=False, *, week_key=False):
+    day = _date(value, label, optional)
+    if day is None or FIRST_DAY <= day <= LAST_DAY:
+        return day
+    if week_key and day == _monday(FIRST_DAY):
+        return day
+    raise ValueError(f"{label}须在 {FIRST_DAY} 至 {LAST_DAY} 之间")
+
+
 def _sunday(week_start):
     return date.fromordinal(min(week_start.toordinal() + 6, date.max.toordinal()))
 
@@ -177,7 +188,9 @@ def _save_task(db, data, status_only=False):
         auto = values.get("auto_plan", False)
         if auto not in (True, False, 0, 1):
             raise ValueError("自动加入周计划须为开关值")
-        anchor = _iso(_date(values.get("anchor"), "首次执行日期", optional=not auto))
+        anchor = values.get("anchor")
+        if not old or anchor != old["anchor"] or (auto and not old["auto_plan"]):
+            anchor = _iso(work_date(anchor, "首次执行日期", optional=not auto))
         raw_interval = values.get("repeat_days")
         if auto or raw_interval not in (None, ""):
             try:
@@ -187,10 +200,13 @@ def _save_task(db, data, status_only=False):
                     raise ValueError()
             except (ValueError, TypeError, OverflowError):
                 raise ValueError("重复间隔须为正整数天数") from None
+    due = values.get("due")
+    if not old or due != old["due"]:
+        due = _iso(work_date(due, "截止日期", optional=True))
     stamp = _now(old.get("updated_at"))
     new = dict(id=task_id, title=_text(values.get("title"), "任务名称"), kind=kind,
                status=_status(values.get("status", "active"), kind), parent_id=parent,
-               due=_iso(_date(values.get("due"), "截止日期", True)),
+               due=due,
                repeat_days=interval, anchor=anchor, auto_plan=int(auto),
                created_at=old.get("created_at", stamp), updated_at=stamp)
     _write(db, "tasks", new)
@@ -212,14 +228,16 @@ def _cycle_lineage(task_id, occurrence):
 
 def _scheduled(db, start, end):
     """Yield anchored occurrences only during periods when a template was enabled."""
-    lower = _iso(start) if start else "0001-01-01"
+    start = max(start or FIRST_DAY, FIRST_DAY)
+    end = min(end, LAST_DAY)
+    lower = _iso(start)
     rows = db.execute("""SELECT w.*,t.title,t.updated_at FROM recurrence_windows w
                          JOIN tasks t ON t.id=w.task_id
                          WHERE w.start_day<=? AND (w.end_day IS NULL OR w.end_day>?)""",
                       (_iso(end), lower))
     for row in rows:
         anchor = _date(row["anchor"])
-        first = max(_date(row["start_day"]), anchor, start or date.min)
+        first = max(_date(row["start_day"]), anchor, start)
         last = end.toordinal()
         if row["end_day"]:
             last = min(last, _date(row["end_day"]).toordinal() - 1)
@@ -331,11 +349,11 @@ def _save_plan(db, data):
         if any(k in data for k in ("title", "due", "status", "occurrence", "new_task")):
             raise ValueError("请在任务详情中编辑任务")
         member = _get_plan(db, data["id"])
-        if (("week" in data and _iso(_monday(_date(data["week"]))) != member["week"]) or
+        if (("week" in data and _iso(_monday(work_date(data["week"], week_key=True))) != member["week"]) or
                 ("task_id" in data and data["task_id"] != member["task_id"])):
             raise ValueError("周计划项的任务或周次不可更改")
     else:
-        week = _iso(_monday(_date(data.get("week", _iso(_today())), "周计划日期")))
+        week = _iso(_monday(work_date(data.get("week", _iso(_today())), "周计划日期", week_key=True)))
         if "new_task" in data:
             new = data["new_task"]
             if (data.get("task_id") or not isinstance(new, dict) or "id" in new or
@@ -381,7 +399,7 @@ def _save_entry(db, data):
     old = _one(db, "entries", data["id"], "进展") if data.get("id") else {}
     _check_version(old, data)
     values = {**old, **data}
-    day = _date(values.get("day"), "实际工作日期")
+    day = work_date(values.get("day"), "实际工作日期")
     week = _iso(_monday(day))
     if "task_id" in data and "plan_id" not in data:
         plan = _join_week(db, _one(db, "tasks", data["task_id"], "任务"), week)
@@ -414,7 +432,7 @@ def _save_entry(db, data):
 
 
 def _mark_day(db, data):
-    day = _date(data.get("day"))
+    day = work_date(data.get("day"))
     if day > _today():
         raise ValueError("只能标记今天或过去的日期")
     if "kind" not in data or data["kind"] not in (None, "rest", "overtime"):
@@ -436,11 +454,11 @@ def _mark_day(db, data):
 def week_marks(db, day):
     start = _monday(day)
     return [dict(row) for row in db.execute("SELECT day,kind FROM day_marks WHERE day BETWEEN ? AND ? ORDER BY day",
-                                            (_iso(start), _iso(_sunday(start))))]
+                                            (_iso(max(start, FIRST_DAY)), _iso(min(_sunday(start), LAST_DAY))))]
 
 
 def _state(db, day):
-    day = _date(day)
+    day = work_date(day)
     _sync(db)
     tasks = [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY created_at")]
     for task in tasks:

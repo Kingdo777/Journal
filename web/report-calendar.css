@@ -6,9 +6,10 @@
 .rc-modes button[aria-pressed=true]{background:#145e4e;color:#fff;font-weight:650}
 .rc-browse{display:grid;grid-template-columns:32px 1fr 32px;align-items:center;gap:4px;margin:15px 0 9px}
 .rc-browse strong{font-size:15px;line-height:1.5;text-align:center;letter-spacing:-.02em}
+.rc-browse strong:only-child{grid-column:1/-1;line-height:32px}
 .rc-arrow{display:grid;place-items:center;height:32px;border-radius:5px}
-.rc-arrow:disabled{opacity:.3;cursor:default}
-.rc-arrow:hover:not(:disabled),.rc-reset:hover,.rc-disclosure:hover{background:#f0f5f2}
+.rc-arrow:disabled,.rc-calendar .rc-reset:disabled{opacity:.3;cursor:default}
+.rc-arrow:hover:not(:disabled),.rc-reset:hover:not(:disabled),.rc-disclosure:hover{background:#f0f5f2}
 .rc-weekdays,.rc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:center;text-align:center}
 .rc-weekdays{color:#6e7b73;font-size:11px;line-height:26px}
 .rc-grid{row-gap:3px}

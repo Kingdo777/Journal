@@ -1,3 +1,5 @@
+import {MIN_DAY, MAX_DAY, inRange} from './date-range.js';
+
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[ch]));
@@ -111,7 +113,7 @@ function collectorHTML(ctx) {
     '<div class="wa-actions"><button class="btn primary" type="submit">保存采集设置</button></div></form></section>'+
     '<section class="wa-card">'+sectionTitle('clock','采集与核对')+'<dl class="wa-meta"><dt>自动起草</dt><dd>'+ (c.enabled?'已启用':'未启用')+
     '</dd><dt>最近运行</dt><dd>'+escape(c.last_run||'尚无记录')+'</dd>'+(c.last_message?'<dt>运行结果</dt><dd>'+escape(c.last_message)+'</dd>':'')+'</dl>'+
-    '<form class="wa-form" data-wa-form="inbox">'+formField('工作日期','<input type="date" required name="day" value="'+escape(ctx.day||ctx.today)+'">')+
+    '<form class="wa-form" data-wa-form="inbox">'+formField('工作日期','<input type="date" min="'+MIN_DAY+'" max="'+MAX_DAY+'" required name="day" value="'+escape(ctx.day||ctx.today)+'">')+
     '<div class="wa-actions"><button class="btn" type="submit">打开待确认记录</button></div></form></section></div>';
 }
 
@@ -337,7 +339,7 @@ function inboxHTML(a) {
     }).join('');
     if(!body)body='<div class="wa-inbox-empty">'+icon('folder',24)+'<h3>当天暂无待确认记录</h3><p>可手动采集所选本地项目的 Codex 活动。</p></div>';
   }
-  return '<div class="wa-inbox"><form class="wa-inbox-tool"><label>工作日期<input name="day" type="date" aria-label="采集工作日期" value="'+escape(a.day)+'" required></label>'+
+  return '<div class="wa-inbox"><form class="wa-inbox-tool"><label>工作日期<input name="day" type="date" min="'+MIN_DAY+'" max="'+MAX_DAY+'" aria-label="采集工作日期" value="'+escape(a.day)+'" required></label>'+
     '<button class="btn primary" type="submit"'+(a.collecting?' disabled':'')+'>'+escape(a.collecting?'采集中…':'采集当日记录')+'</button></form>'+
     (a.lastMessage?'<p class="wa-inbox-info" role="status">'+escape(a.lastMessage)+'</p>':'')+
     body+'<div class="wa-inbox-settings"><button type="button" class="wa-link" data-drawer="settings">'+icon('tune',14)+' 设置采集项目</button></div></div>';
@@ -667,7 +669,7 @@ function bindPage(el,a) {
     if(e.target.matches('.wa-composer input[type=file]')&&e.target.files.length&&!activeJob(a.key)){
       queueFiles(a,e.target.files);
     }
-    if(e.target.matches('.wa-inbox-tool input[name=day]')&&e.target.value){a.day=e.target.value;a.lastMessage='';await loadInbox(a);}
+    if(e.target.matches('.wa-inbox-tool input[name=day]')&&inRange(e.target.value)){a.day=e.target.value;a.lastMessage='';await loadInbox(a);}
   });
   el.addEventListener('paste',e=>{
     if(!e.target.matches('.wa-composer textarea')||activeJob(a.key)||!e.clipboardData)return;

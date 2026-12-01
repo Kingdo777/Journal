@@ -268,12 +268,7 @@ def _today():
 
 
 def _date(value=None):
-    if not value:
-        return _today()
-    try:
-        return date.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        raise ValueError("工作日期应为 YYYY-MM-DD") from None
+    return domain.work_date(str(value or _today()), "工作日期")
 
 
 def _workday(message, supplied, view_day):

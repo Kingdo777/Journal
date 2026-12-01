@@ -1,4 +1,7 @@
 import {taskPeriod} from './task-period.js';
+import {MIN_DAY, MAX_DAY, clampDay, inRange, monday, shiftDay} from './date-range.js';
+
+const dateBounds='min="'+MIN_DAY+'" max="'+MAX_DAY+'"';
 
 const STATUS = {active: '进行中', paused: '挂起', dropped: '放弃', done: '完成'};
 const KINDS = {short: '短期任务', long: '长期任务', ongoing: '常设任务', recurring: '周期任务'};
@@ -25,17 +28,6 @@ function icon(key) {
 }
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-function localISO(date) {
-  return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0');
-}
-function shiftDay(day, n) {
-  const d = new Date(day+'T12:00:00');
-  d.setDate(d.getDate()+n);
-  return localISO(d);
-}
-function monday(day) {
-  return shiftDay(day,-((new Date(day+'T12:00:00').getDay()+6)%7));
 }
 function shortDate(day) { return day ? day.slice(5).replace('-','.') : '—'; }
 function option(value, label, selected) {
@@ -112,7 +104,6 @@ function taskChoices(tasks,selected,include=()=>true) {
 export function renderTasks(ctx) {
   const {tasks}=data(ctx);
   const header='<header class="tw-page-head"><div><h1>任务库</h1><p>'+tasks.length+' 项任务，'+tasks.filter(t=>t.status==='active').length+' 项进行中</p></div>'+button('new-task','新建任务','plus',true)+'</header>';
-  if(!tasks.length)return '<section class="tw-page tw-library">'+header+blank('建立你的第一项任务','创建任务或子任务后，可将它加入周计划。')+'</section>';
   const filters=ctx.taskFilters;
   const kindOptions=Object.entries(KINDS).map(([k,v])=>option(k,v,filters.kind)).join('');
   const statusOptions=Object.entries(STATUS).map(([k,v])=>option(k,v,filters.status)).join('');
@@ -191,11 +182,12 @@ function taskDetail(ctx,task) {
   const children=descendants(tasks,task.id); children.delete(task.id);
   return '<div class="tw-page-head"><div><div class="tw-title-line"><h2>'+esc(task.title)+'</h2>'+statusSelect(task,'task-status',task.id)+'</div><div class="tw-detail-meta">'+sections([KINDS[task.kind],...(task.due?['截止 '+task.due]:[]),...(task.parent_id?['上级 · '+taskPath(tasks,task.parent_id)]:[]),...(task.kind==='recurring'&&task.repeat_days?['每 '+task.repeat_days+' 天一次']:[])])+'</div></div><div class="tw-actions">'+button('ai','AI 记录','ai',false,'data-id="'+esc(task.id)+'"')+button('new-entry','添加进展','plus',true,'data-id="'+esc(task.id)+'"')+'</div></div>'+
     '<div class="tw-timeline-top"><h2>进展时间线</h2><div class="tw-inline">'+itemButton('edit-task','任务设置',task.id)+itemButton('edit-task-ai','用 AI 编辑任务',task.id)+itemButton('new-child','添加子任务',task.id)+'</div></div>'+
-    '<div class="tw-listtools tw-filters"><button type="button" id="tw-key-only" class="tw-btn" aria-pressed="'+keyOnly+'" aria-controls="tw-feed">'+icon('filter')+'仅看关键进展</button>'+(children.size?'<select id="tw-subtask" aria-label="筛选子任务">'+option('','任务及全部子任务','')+tasks.filter(t=>children.has(t.id)).map(t=>option(t.id,taskPath(tasks,t.id))).join('')+'</select>':'')+'<label class="tw-date-filter">'+icon('calendar')+'<input type="date" id="tw-filter-day" aria-label="按工作日期定位"></label><button type="button" id="tw-clear-day" class="tw-link" hidden>清除筛选</button></div><div id="tw-feed">'+eventFeed(ctx,task,descendants(tasks,task.id))+'</div>';
+    '<div class="tw-listtools tw-filters"><button type="button" id="tw-key-only" class="tw-btn" aria-pressed="'+keyOnly+'" aria-controls="tw-feed">'+icon('filter')+'仅看关键进展</button>'+(children.size?'<select id="tw-subtask" aria-label="筛选子任务">'+option('','任务及全部子任务','')+tasks.filter(t=>children.has(t.id)).map(t=>option(t.id,taskPath(tasks,t.id))).join('')+'</select>':'')+'<label class="tw-date-filter">'+icon('calendar')+'<input type="date" id="tw-filter-day" '+dateBounds+' aria-label="按工作日期定位"></label><button type="button" id="tw-clear-day" class="tw-link" hidden>清除筛选</button></div><div id="tw-feed">'+eventFeed(ctx,task,descendants(tasks,task.id))+'</div>';
 }
 
 export function renderPlan(ctx) {
   const {tasks,plans,entries}=data(ctx), week=selectedWeek(ctx);
+  const start=clampDay(week), end=clampDay(shiftDay(week,6));
   const progressCounts=new Map();
   for(const entry of entries)progressCounts.set(entry.plan_id,(progressCounts.get(entry.plan_id)||0)+1);
   const rows=plans.filter(plan=>plan.week===week).map(plan=>{
@@ -204,9 +196,9 @@ export function renderPlan(ctx) {
       '<span class="tw-plan-count">'+(progressCounts.get(plan.id)||0)+' 条进展</span>'+
       '<span class="status-tag '+esc(plan.status)+'">'+esc(STATUS[plan.status])+'</span></li>';
   }).join('');
-  return '<section class="tw-page"><div class="tw-page-head"><div><h1>周计划</h1><p>'+esc(week+' — '+shiftDay(week,6))+'</p></div>'+
+  return '<section class="tw-page"><div class="tw-page-head"><div><h1>周计划</h1><p>'+esc(start+' — '+end)+'</p></div>'+
     button('new-plan','添加周计划','plus',true)+'</div>'+
-    '<div class="tw-plan-bar">'+button('prev-week','上一周','',false)+'<input type="date" id="tw-plan-week" aria-label="选择工作周" value="'+esc(week)+'">'+button('next-week','下一周','',false)+itemButton('this-week','本周','')+'</div>'+
+    '<div class="tw-plan-bar">'+button('prev-week','上一周','',false,start===MIN_DAY?'disabled':'')+'<input type="date" id="tw-plan-week" '+dateBounds+' aria-label="选择工作周" value="'+esc(start)+'">'+button('next-week','下一周','',false,end===MAX_DAY?'disabled':'')+itemButton('this-week','本周','')+'</div>'+
     (rows?'<ul class="tw-plan-list">'+rows+'</ul>':blank('本周还没有计划任务','选择进行中的任务或子任务，也可以新建任务加入本周计划。'))+'</section>';
 }
 
@@ -215,7 +207,7 @@ function submissionToken() {
   const bytes=crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
 }
-function selectedWeek(ctx) { return monday(ctx.day||ctx.today); }
+function selectedWeek(ctx) { return monday(clampDay(ctx.day)||clampDay(ctx.today)); }
 function message(error) { return error?.message||String(error); }
 function focusEntry(id, ordinary) {
   if(!id)return;
@@ -233,6 +225,7 @@ async function refreshed(ctx, successText) {
   catch(error){ctx.toast(successText+'，刷新视图失败：'+message(error));}
 }
 function inputField(name,title,type,value='',props='') {
+  if(type==='date')props=dateBounds+' '+props;
   return '<label class="tw-field"><span>'+esc(title)+'</span><input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+props+'></label>';
 }
 function selectField(name,title,options,props='') {
@@ -383,7 +376,7 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
     });
   }
   function updateTasks(wanted){
-    const week=monday(el.day.value||originalDay);
+    const week=monday(clampDay(el.day.value)||clampDay(originalDay)||clampDay(ctx.today));
     const members=new Set(state.plans.filter(p=>p.week===week).map(p=>p.task_id));
     const choices=taskChoices(state.tasks,wanted,t=>t.status==='active'||members.has(t.id));
     el.task_id.innerHTML=option('','选择任务或子任务','')+choices;
@@ -394,6 +387,7 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
   el.day.onchange=()=>updateTasks(el.task_id.value);
   form.querySelector('[data-form-newtask]').onclick=async()=>{
     try{
+      if(!el.day.reportValidity())return;
       const result=await openTask({...ctx,state});
       if(result?.id&&dialog.isConnected){
         state=await ctx.api('state',{day:el.day.value||originalDay});
@@ -417,9 +411,9 @@ export function bindTasks(ctx) {
     'new-child':id=>openTask(ctx,null,id),
     'edit-task':id=>openTask(ctx,getTask(id)),
     'new-plan':()=>openPlan(ctx),
-    'prev-week':()=>ctx.go('plan',{day:shiftDay(selectedWeek(ctx),-7)}),
-    'next-week':()=>ctx.go('plan',{day:shiftDay(selectedWeek(ctx),7)}),
-    'this-week':()=>ctx.go('plan',{day:ctx.today}),
+    'prev-week':()=>ctx.go('plan',{day:clampDay(shiftDay(selectedWeek(ctx),-7))}),
+    'next-week':()=>ctx.go('plan',{day:clampDay(shiftDay(selectedWeek(ctx),7))}),
+    'this-week':()=>ctx.go('plan',{day:clampDay(ctx.today)}),
     'new-entry':id=>openEntry(ctx,null,id),
     'edit-entry':id=>openEntry(ctx,getEntry(id)),
     'ai':id=>ctx.openAssistant({taskId:id}),
@@ -433,7 +427,7 @@ export function bindTasks(ctx) {
   };
   if(page.querySelector('.tw-workbench'))bindLibrary(ctx,page);
   const week=page.querySelector('#tw-plan-week');
-  if(week)week.onchange=()=>{if(week.value)ctx.go('plan',{day:week.value});};
+  if(week)week.onchange=()=>{if(week.reportValidity()&&inRange(week.value))ctx.go('plan',{day:week.value});};
 }
 
 function bindLibrary(ctx,page) {
@@ -453,6 +447,8 @@ function bindLibrary(ctx,page) {
     if(task){
       content.innerHTML=taskDetail(ctx,task);
       bindTimeline(ctx,content,task);
+    }else if(!ctx.state.tasks.length){
+      content.innerHTML=blank('建立你的第一项任务','创建任务或子任务后，可将它加入周计划。');
     }else{
       content.innerHTML=missing?blank('找不到这项任务','请从任务列表选择其他任务。'):blank('没有匹配的任务','可调整或清除筛选条件。');
     }
@@ -470,7 +466,7 @@ function bindLibrary(ctx,page) {
   }
 
   function filter(periodSelection,initial=false) {
-    const period=taskPeriod(ctx.state.tasks,periodSelection);
+    const period=taskPeriod(periodSelection);
     periodOptions(year,'全部年份',period.years,period.year);
     periodOptions(month,'全部月份',period.months,period.month);
     periodOptions(week,'全部周',period.weeks,period.week);
@@ -539,11 +535,12 @@ function bindTimeline(ctx,content,task) {
   const date=content.querySelector('#tw-filter-day'), sub=content.querySelector('#tw-subtask');
   const reset=content.querySelector('#tw-clear-day'), toggle=content.querySelector('#tw-key-only');
   const update=()=>{
-    content.querySelector('#tw-feed').innerHTML=eventFeed(ctx,task,descendants(ctx.state.tasks,sub?.value||task.id),date.value);
+    const day=inRange(date.value)?date.value:'';
+    content.querySelector('#tw-feed').innerHTML=eventFeed(ctx,task,descendants(ctx.state.tasks,sub?.value||task.id),day);
     reset.hidden=!(sub?.value||date.value);
   };
   toggle.onclick=()=>{keyOnly=!keyOnly;toggle.setAttribute('aria-pressed',String(keyOnly));update();};
-  date.onchange=update;
+  date.onchange=()=>{if(date.reportValidity())update();};
   if(sub)sub.onchange=update;
   reset.onclick=()=>{date.value='';if(sub)sub.value='';update();};
 }

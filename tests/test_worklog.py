@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import assistant_service
 import collector
 import domain
+import journal_operations
 import reports
 
 
@@ -45,6 +46,50 @@ class WorklogTests(unittest.TestCase):
 
     def plan(self, task):
         return self.command("plan.save", task_id=task, week=self.day.isoformat())["id"]
+
+    def test_work_dates_reject_out_of_range_inputs(self):
+        task = self.task()
+        for day in ("2024-12-31", "2037-01-01"):
+            for action, values in (
+                ("task.save", {"id": task, "due": day}),
+                ("task.save", {"title": "周期", "kind": "recurring", "anchor": day}),
+                ("entry.save", {"task_id": task, "title": "进展", "day": day}),
+                ("plan.save", {"task_id": task, "week": day}),
+                ("day.mark", {"day": day, "kind": "rest"}),
+            ):
+                with self.subTest(action=action, day=day), self.assertRaisesRegex(ValueError, "2025.*2036"):
+                    self.command(action, **values)
+            with self.assertRaisesRegex(ValueError, "2025.*2036"):
+                self.state(day)
+            with self.assertRaisesRegex(ValueError, "2025.*2036"):
+                reports.build(self.db, "year", day)
+            with self.assertRaisesRegex(ValueError, "2025.*2036"):
+                collector.dispatch(self.db, "collector.list", {"day": day})
+            with self.assertRaisesRegex(ValueError, "2025.*2036"):
+                journal_operations.prepare(self.db, "work.record", {"day": day, "task_id": task, "title": "进展"})
+        self.assertEqual(self.state()["entries"], [])
+        # Historical fields remain readable and unrelated task changes preserve them.
+        self.db.execute("UPDATE tasks SET due='2037-06-30' WHERE id=?", (task,))
+        self.command("task.status", id=task, status="paused")
+        self.assertEqual(self.state()["tasks"][0]["due"], "2037-06-30")
+
+    def test_boundary_weeks_keep_membership_and_clip_reports_and_recurrence(self):
+        task = self.task()
+        for day, monday, first, last in [
+            ("2025-01-01", "2024-12-30", "2025-01-01", "2025-01-05"),
+            ("2036-12-31", "2036-12-29", "2036-12-29", "2036-12-31"),
+        ]:
+            plan = self.command("plan.save", task_id=task, week=monday)["id"]
+            self.command("entry.save", plan_id=plan, day=day, title="边界进展")
+            report = reports.build(self.db, "week", day)
+            self.assertEqual((report["start"], report["end"]), (first, last))
+            self.assertEqual([p["week"] for p in report["plans"]], [monday])
+            self.assertEqual([e["day"] for e in report["entries"]], [day])
+            self.assertIn(plan, journal_operations.prepare(self.db, "plan.list", {"week": monday})["reply"])
+        self.task(kind="recurring", auto_plan=True, anchor="2036-12-31", repeat_days=1)
+        scheduled = [p for p in self.state("2036-12-31")["plans"] if p["origin"] == "recurring"]
+        self.assertEqual([p["occurrences"] for p in scheduled], [["2036-12-31"]])
+        self.assertEqual(reports.build(self.db, "year", "2036-12-31")["upcoming"], [])
 
     def test_reopen_keeps_task_identity_and_respects_task_kind(self):
         task = self.task()

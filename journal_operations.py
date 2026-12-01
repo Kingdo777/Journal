@@ -89,7 +89,7 @@ def _params(action, supplied):
     p = dict(supplied)
     if action == "day.mark":
         # The domain write also validates the nullable kind and current entries during preview and confirmation.
-        domain._date(p.get("day"))
+        domain.work_date(p.get("day"))
         return p
     for field, value in p.items():
         if field in ("new_task", "new_parent"):
@@ -124,7 +124,8 @@ def _params(action, supplied):
             p["new_task"].pop("parent_id", None)
         if p.get("task_id") and "new_task" in p:
             raise ValueError("请选择已有任务或提供新任务")
-        p["week"] = domain._monday(domain._date(p.get("week") or domain._today().isoformat())).isoformat()
+        target = domain.work_date(p.get("week") or domain._today().isoformat(), "周计划日期", week_key=True)
+        p["week"] = domain._monday(target).isoformat()
     return p
 
 
@@ -146,7 +147,8 @@ def _journal_list(db, action, p):
     item_id = p.get("id", "")
     projected_week = item_id.split(":")[1] if group == "plan" and item_id.startswith("p:") else None
     day = p.get("week") or p.get("day") or projected_week or domain._today().isoformat()
-    state = domain.state(db, day)
+    target = domain.work_date(day, week_key=group == "plan")
+    state = domain.state(db, max(target, domain.FIRST_DAY).isoformat())
     plans = {row["id"]: row for row in state["plans"]}
     tasks = {row["id"]: row for row in state["tasks"]}
     plan_filter = "id" if group == "plan" else "plan_id"
@@ -156,7 +158,7 @@ def _journal_list(db, action, p):
     for row in state[TABLES[group]]:
         if any(row.get(key) != p[key] for key in ("id", "parent_id", "status", "kind", "plan_id", "day", "is_key") if key in p):
             continue
-        if group == "plan" and ("week" in p or "id" not in p) and row["week"] != domain._monday(domain._date(day)).isoformat():
+        if group == "plan" and ("week" in p or "id" not in p) and row["week"] != domain._monday(target).isoformat():
             continue
         task_id = plans[row["plan_id"]]["task_id"] if group == "entry" else row.get("task_id")
         if "task_id" in p and task_id != p["task_id"]:
@@ -187,7 +189,7 @@ def _read(db, action, p):
     if action == "day.list":
         if "day" in p and "week" in p:
             raise ValueError("请指定工作日或查询周")
-        day = domain._date(p.get("day", p.get("week", domain._today().isoformat())))
+        day = domain.work_date(p.get("day", p.get("week", domain._today().isoformat())), week_key="week" in p)
         marks = domain.week_marks(db, day)
         if "day" in p:
             marks = [mark for mark in marks if mark["day"] == p["day"]]
@@ -238,7 +240,7 @@ def _snapshot(db, action, p):
         refs[field] = dict(r)
     if action in ("entry.save", "collector.confirm") and p.get("task_id") and not p.get("plan_id"):
         day = p.get("day") or refs.get("id", {}).get("day")
-        week = domain._monday(domain._date(day, "工作日期")).isoformat()
+        week = domain._monday(domain.work_date(day, "工作日期")).isoformat()
         refs["membership"] = domain._find_membership(db, refs["task_id"], week)
     if action == "plan.save" and "new_task" in p:
         # A newly created parent has no children yet. Watch its destination
@@ -272,7 +274,7 @@ def _record_targets(db, p):
         raise ValueError("任务类型只用于新建任务")
     if p.get("plan_id") and not p.get("task_id"):
         raise ValueError("请指定这条周计划记录对应的任务")
-    day = domain._date(p["day"])
+    day = domain.work_date(p["day"], "工作日期")
     week = domain._monday(day).isoformat()
     data = domain.state(db, p["day"])
     if p.get("task_id"):

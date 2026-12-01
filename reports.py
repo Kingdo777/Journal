@@ -24,15 +24,11 @@ def init(db):
 def date_range(period, day):
     if period not in PERIODS:
         raise ValueError("报告周期无效")
-    try:
-        date = dt.date.fromisoformat(str(day))
-    except (TypeError, ValueError):
-        raise ValueError("请选择有效的报告日期") from None
-    if str(day) != date.isoformat():
-        raise ValueError("报告日期须为 YYYY-MM-DD")
+    date = domain.work_date(str(day), "报告日期")
     if period == "week":
-        start = date - dt.timedelta(days=date.weekday())
-        end = dt.date.fromordinal(min(start.toordinal() + 6, dt.date.max.toordinal()))
+        monday = domain._monday(date)
+        start = max(monday, domain.FIRST_DAY)
+        end = min(domain._sunday(monday), domain.LAST_DAY)
     elif period == "month":
         start = date.replace(day=1)
         end = date.replace(day=calendar.monthrange(date.year, date.month)[1])
@@ -66,9 +62,9 @@ def _ancestors(task_id, tasks):
 def _archive_list(db, period, start):
     return [dict(row) for row in db.execute(
         """SELECT id,period,start_day AS start,end_day AS end,title,created_at
-           FROM report_archive WHERE period=? AND start_day=?
+           FROM report_archive WHERE period=? AND start_day IN (?,?)
            ORDER BY created_at DESC, rowid DESC""",
-        (period, start.isoformat()),
+        (period, start.isoformat(), domain._monday(start).isoformat() if period == "week" else start.isoformat()),
     )]
 
 
@@ -267,7 +263,7 @@ def _build(db, period, day):
         owner = next((i for i in reversed(paths[entry["task_id"]]) if tasks[i]["kind"] == "ongoing"), None)
         if owner:
             ongoing[owner] += 1
-    next_start = dt.date.fromordinal(min(end.toordinal() + 1, dt.date.max.toordinal()))
+    next_start = min(end + dt.timedelta(days=1), domain.LAST_DAY)
     _, next_end = date_range(period, next_start)
     next_first, next_last = next_start.isoformat(), next_end.isoformat()
     def in_next_period(plan):

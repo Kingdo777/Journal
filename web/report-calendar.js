@@ -1,3 +1,5 @@
+import {MIN_YEAR, MAX_YEAR, inRange} from './date-range.js';
+
 const periods = {day: '日报', week: '周报', month: '月报', year: '年报'};
 const resetLabels = {day: '今天', week: '本周', month: '本月', year: '今年'};
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
@@ -28,7 +30,7 @@ function inMonth(date, year, month) {
 }
 
 function valid(date) {
-    return date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999;
+    return inRange(iso(date));
 }
 
 function arrow(direction) {
@@ -43,7 +45,6 @@ function dateKey(value, period) {
 
 function browseDate(date, period, step) {
     const year = date.getUTCFullYear(), month = date.getUTCMonth();
-    if (period === 'year') return inMonth(date, year + step * 10, month);
     if (period === 'month') return inMonth(date, year + step, month);
     return inMonth(date, year, month + step);
 }
@@ -57,11 +58,8 @@ function mobileLabel(report) {
 function panel(ctx, report, view, workDates) {
     const period = report.period, year = view.getUTCFullYear(), month = view.getUTCMonth();
     const monthGrid = period === 'day' || period === 'week';
-    const decade = Math.floor(year / 10) * 10;
     const title = monthGrid ? year + '年' + (month + 1) + '月' :
-        period === 'month' ? year + '年' : Math.max(decade, 1) + ' — ' + (decade + 9);
-    const [previousLabel, nextLabel] = monthGrid ? ['上个月', '下个月'] :
-        period === 'month' ? ['上一年', '下一年'] : ['前十年', '后十年'];
+        period === 'month' ? year + '年' : MIN_YEAR + ' — ' + MAX_YEAR;
     function browseButton(step, label) {
         return '<button type="button" class="rc-arrow" data-rc-step="' + step + '" aria-label="' + label +
             '"' + (valid(browseDate(view, period, step)) ? '' : ' disabled') + '>' +
@@ -78,7 +76,7 @@ function panel(ctx, report, view, workDates) {
     } else if (period === 'month') {
         for (let i = 0; i < 12; i++) dates.push(calendarDate(year, i, 1));
     } else {
-        for (let i = -1; i <= 10; i++) dates.push(calendarDate(decade + i, 0, 1));
+        for (let y = MIN_YEAR; y <= MAX_YEAR; y++) dates.push(calendarDate(y, 0, 1));
     }
     const selectedKey = dateKey(report.day, period);
     const tabStop = dates.find(d => valid(d) && dateKey(iso(d), period) === selectedKey) ||
@@ -89,8 +87,7 @@ function panel(ctx, report, view, workDates) {
         const value = iso(date), key = dateKey(value, period);
         const isCurrent = key === dateKey(ctx.today, period);
         const isSelected = period === 'week' ? value >= report.start && value <= report.end : key === selectedKey;
-        const other = monthGrid ? date.getUTCMonth() !== month :
-            period === 'year' && (date.getUTCFullYear() < decade || date.getUTCFullYear() > decade + 9);
+        const other = monthGrid && date.getUTCMonth() !== month;
         const mark = workDates.has(key);
         if (mark) hasWork = true;
         const label = monthGrid ? date.getUTCDate() : period === 'month' ? (date.getUTCMonth() + 1) + '月' : date.getUTCFullYear();
@@ -102,11 +99,13 @@ function panel(ctx, report, view, workDates) {
     }).join('');
     const daysOfWeek = monthGrid ? '<div class="rc-weekdays" aria-hidden="true">' +
         weekdays.map(d => '<span>' + d + '</span>').join('') + '</div>' : '';
-    return '<div class="rc-browse">' + browseButton(-1, previousLabel) + '<strong aria-live="polite">' +
-        title + '</strong>' + browseButton(1, nextLabel) + '</div>' + daysOfWeek +
+    const heading = '<strong aria-live="polite">' + title + '</strong>';
+    const navigation = period === 'year' ? heading :
+        browseButton(-1, monthGrid ? '上个月' : '上一年') + heading + browseButton(1, monthGrid ? '下个月' : '下一年');
+    return '<div class="rc-browse">' + navigation + '</div>' + daysOfWeek +
         '<div class="rc-grid rc-' + period + '" role="group" aria-label="' + title + '">' + cells + '</div>' +
         '<div class="rc-foot">' + (hasWork ? '<span class="rc-legend">有进展</span>' : '') +
-        '<button type="button" class="rc-reset" data-rc-reset>' + resetLabels[period] + '</button></div>';
+        '<button type="button" class="rc-reset" data-rc-reset' + (inRange(ctx.today) ? '' : ' disabled') + '>' + resetLabels[period] + '</button></div>';
 }
 
 function activity(ctx, period) {

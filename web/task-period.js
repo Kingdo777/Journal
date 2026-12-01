@@ -1,37 +1,44 @@
-function creationPeriod(stamp) {
-  if (!stamp) return null;
-  // The server's work calendar uses UTC+8 regardless of the browser's timezone.
+import {MIN_YEAR, MAX_YEAR, monday, shiftDay} from './date-range.js';
+
+const years = Array.from({length: MAX_YEAR - MIN_YEAR + 1}, (_, index) => {
+  const value = String(MIN_YEAR + index);
+  return {value, label: value + '年'};
+});
+
+function creationDay(stamp) {
+  // Work dates follow the server's UTC+8 calendar.
+  if (!stamp) return '';
   const date = new Date(Date.parse(stamp) + 8 * 60 * 60 * 1000);
-  if (Number.isNaN(date.getTime())) return null;
-  const day = date.toISOString().slice(0, 10);
-  date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
-  return {year: day.slice(0, 4), month: day.slice(0, 7), week: date.toISOString().slice(0, 10)};
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
 }
 
-function options(periods, field, label) {
-  const values = new Set(periods.map(period => period[field]));
-  return [...values].sort().reverse().map(value => ({value, label: label(value)}));
+function monthWeeks(month) {
+  const first = month + '-01';
+  const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10);
+  const weeks = [];
+  for (let start = monday(first); start <= last; start = shiftDay(start, 7)) {
+    const end = shiftDay(start, 6);
+    const from = start < first ? first : start;
+    const to = end > last ? last : end;
+    const label = from.slice(5).replace('-', '/') + ' – ' + to.slice(5).replace('-', '/');
+    weeks.push({value: start, label});
+  }
+  return weeks;
 }
 
-function weekLabel(week) {
-  const sunday = new Date(week + 'T00:00:00Z');
-  sunday.setUTCDate(sunday.getUTCDate() + 6);
-  return week.slice(5).replace('-', '/') + ' – ' + sunday.toISOString().slice(5, 10).replace('-', '/');
-}
-
-export function taskPeriod(tasks, selected = {}) {
-  const byId = new Map(tasks.map(task => [task.id, creationPeriod(task.created_at)]));
-  const periods = [...byId.values()].filter(Boolean);
-  const years = options(periods, 'year', value => value + '年');
+export function taskPeriod(selected = {}) {
   const year = years.some(option => option.value === selected.year) ? selected.year : '';
-  const inYear = periods.filter(period => period.year === year);
-  const months = options(inYear, 'month', value => Number(value.slice(5)) + '月');
+  const months = year ? Array.from({length: 12}, (_, index) => ({
+    value: year + '-' + String(index + 1).padStart(2, '0'),
+    label: (index + 1) + '月'
+  })) : [];
   const month = months.some(option => option.value === selected.month) ? selected.month : '';
-  const weeks = options(inYear.filter(period => period.month === month), 'week', weekLabel);
+  const weeks = month ? monthWeeks(month) : [];
   const week = weeks.some(option => option.value === selected.week) ? selected.week : '';
   function matches(task) {
-    const period = byId.get(task.id);
-    return (!year || period?.year === year) && (!month || period?.month === month) && (!week || period?.week === week);
+    if (!year) return true;
+    const day = creationDay(task.created_at);
+    return day.startsWith(month || year) && (!week || monday(day) === week);
   }
   return {year, month, week, years, months, weeks, matches};
 }

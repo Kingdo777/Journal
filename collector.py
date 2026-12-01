@@ -89,10 +89,7 @@ def settings(db):
 
 
 def valid_day(value):
-    try:
-        return date.fromisoformat(value).isoformat()
-    except (TypeError, ValueError):
-        raise ValueError("工作日期应为 YYYY-MM-DD") from None
+    return domain.work_date(value, "工作日期").isoformat()
 
 
 def project_path(value):
@@ -376,6 +373,8 @@ def collect(db, day):
 
 def tick(db):
     instant = now()
+    if not domain.FIRST_DAY <= instant.date() <= domain.LAST_DAY:
+        return None
     day = instant.date().isoformat()
     with write(db):
         config = db.execute("SELECT * FROM codex_config WHERE id=1").fetchone()
