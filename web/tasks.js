@@ -237,7 +237,8 @@ export function renderPlan(ctx) {
     const title=taskPath(byId,plan.task_id)||plan.title;
     return '<li>'+itemButton('goto-task',title,plan.task_id)+
       '<span class="tw-plan-count">'+(progressCounts.get(plan.id)||0)+' 条进展</span>'+
-      statusSelect(byId.get(plan.task_id))+'</li>';
+      statusSelect(byId.get(plan.task_id))+
+      button('new-plan-entry','新增进展','plus',false,'data-id="'+esc(plan.task_id)+'" aria-haspopup="dialog" aria-label="为「'+esc(title)+'」新增进展"')+'</li>';
   }).join('');
   return '<section class="tw-page"><div class="tw-page-head"><div><h1>周计划</h1><p>'+esc(start+' — '+end)+'</p></div>'+
     button('new-plan','添加周计划','plus',true)+'</div>'+
@@ -519,6 +520,10 @@ export function bindTasks(ctx) {
     'prev-week':()=>ctx.go('plan',{day:clampDay(shiftDay(selectedWeek(ctx),-7))}),
     'next-week':()=>ctx.go('plan',{day:clampDay(shiftDay(selectedWeek(ctx),7))}),
     'this-week':()=>ctx.go('plan',{day:clampDay(ctx.today)}),
+    'new-plan-entry':id=>{
+      const day=selectedWeek(ctx)===monday(ctx.today)?clampDay(ctx.today):ctx.day;
+      return openEntry(ctx,null,id,{day});
+    },
     'new-entry':id=>openEntry(ctx,null,id),
     'edit-entry':id=>openEntry(ctx,getEntry(id)),
     'ai':id=>ctx.openAssistant({taskId:id}),

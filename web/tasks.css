@@ -172,7 +172,7 @@ a.tw-file:hover {border-color:#7a9e87}
 .tw-file button {border:0;background:transparent;color:var(--tw-dim);display:grid;place-items:center;padding:2px}
 .tw-plan-bar {margin:0 0 16px}
 .tw-plan-list {list-style:none;margin:0;padding:0;border-top:1px solid var(--tw-line)}
-.tw-plan-list li {display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 65px 80px;gap:12px;padding:12px 4px;border-bottom:1px solid var(--tw-line)}
+.tw-plan-list li {display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 65px 80px auto;gap:12px;padding:12px 4px;border-bottom:1px solid var(--tw-line)}
 .tw-plan-list li>.tw-link {display:block;text-align:start;overflow-wrap:anywhere;font-size:14px;justify-self:start}
 .tw-plan-list .tw-statusmenu {justify-self:start;--dot:var(--status-color);--fg:var(--status-color);--bg:var(--status-tint)}
 .tw-plan-count {color:var(--tw-dim);font-size:12px;white-space:nowrap}
@@ -236,6 +236,8 @@ a.tw-file:hover {border-color:#7a9e87}
   .tw-task-canvas {padding:14px}
   .tw-task-canvas .tw-timeline-top {flex-wrap:wrap}
   .tw-plan-bar {gap:5px}
+  .tw-plan-list li {grid-template-columns:minmax(0,1fr) auto auto;gap:6px 12px}
+  .tw-plan-list li>.tw-link {grid-column:1/-1}
   .tw-form header,.tw-form footer {padding:12px 15px}
   .tw-form-main {padding:13px 15px 16px}
 }
