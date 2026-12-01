@@ -262,12 +262,7 @@ function taskDetail(ctx,task,period,byId,sources) {
 
 const emptyPlan = () => blank('本周还没有计划任务','选择进行中的任务或子任务，也可以新建任务加入本周计划。');
 
-function weeklyTaskList(ctx,week,pendingStatuses=new Map()) {
-  const {tasks,plans,entries}=data(ctx);
-  const weekly=plans.filter(plan=>plan.week===week);
-  if(!weekly.length)return emptyPlan();
-  const progressCounts=new Map();
-  for(const entry of entries)progressCounts.set(entry.plan_id,(progressCounts.get(entry.plan_id)||0)+1);
+export function weeklyTaskTree(tasks,plans) {
   const byId=new Map(tasks.map(task=>[task.id,task]));
   const branches=new Map(), roots=[];
   function branchFor(task) {
@@ -279,19 +274,35 @@ function weeklyTaskList(ctx,week,pendingStatuses=new Map()) {
     siblings.push(branch);
     return branch;
   }
-  for(const plan of weekly)branchFor(byId.get(plan.task_id)).plan=plan;
+  for(const plan of plans)branchFor(byId.get(plan.task_id)).plan=plan;
+  return roots;
+}
 
-  function renderBranch({task,plan,children}) {
-    const title='<div class="tw-plan-title">'+(plan?itemButton('goto-task',task.title,task.id):esc(task.title))+taskTimes(task)+'</div>';
-    const row=plan?'<div class="tw-plan-row">'+title+
+export function renderTaskTree(branches,renderRow) {
+  function renderBranch(branch) {
+    const {task,children}=branch;
+    const row=renderRow(branch);
+    const group=children.length?'<ul class="week-task-children" role="list" aria-label="'+esc(task.title)+'的子任务">'+children.map(renderBranch).join('')+'</ul>':'';
+    return '<li'+(children.length?' class="week-task-group"':'')+'>'+row+group+'</li>';
+  }
+  return branches.length?'<ul class="week-task-tree" role="list">'+branches.map(renderBranch).join('')+'</ul>':'';
+}
+
+function weeklyTaskList(ctx,week,pendingStatuses=new Map()) {
+  const {tasks,plans,entries}=data(ctx);
+  const weekly=plans.filter(plan=>plan.week===week);
+  if(!weekly.length)return emptyPlan();
+  const progressCounts=new Map();
+  for(const entry of entries)progressCounts.set(entry.plan_id,(progressCounts.get(entry.plan_id)||0)+1);
+  return renderTaskTree(weeklyTaskTree(tasks,weekly),({task,plan,children})=>{
+    const heading=plan?itemButton('goto-task',task.title,task.id):esc(task.title);
+    const title='<div class="tw-plan-title">'+(children.length?icon('archive'):'')+'<div>'+heading+taskTimes(task)+'</div></div>';
+    return plan?'<div class="tw-plan-row">'+title+
       '<span class="tw-plan-count">'+(progressCounts.get(plan.id)||0)+' 条进展</span>'+
       statusSelect(task,pendingStatuses.get(task.id))+
       button('new-plan-entry','新增进展','plus',false,'data-id="'+esc(task.id)+'" aria-haspopup="dialog" aria-label="为「'+esc(task.title)+'」新增进展"')+'</div>':
-      '<div class="tw-plan-parent">'+icon('archive')+title+'</div>';
-    const group=children.length?'<ul class="tw-plan-children" aria-label="'+esc(task.title)+'的子任务">'+children.map(renderBranch).join('')+'</ul>':'';
-    return '<li>'+row+group+'</li>';
-  }
-  return '<ul class="tw-plan-list">'+roots.map(renderBranch).join('')+'</ul>';
+      '<div class="tw-plan-parent">'+title+'</div>';
+  });
 }
 
 export function renderPlan(ctx) {
@@ -300,7 +311,7 @@ export function renderPlan(ctx) {
   return '<section class="tw-page"><div class="tw-page-head"><div><h1>周计划</h1><p>'+esc(start+' — '+end)+'</p></div>'+
     button('new-plan','添加周计划','plus',true)+'</div>'+
     '<div class="tw-plan-bar">'+button('prev-week','上一周','',false,start===MIN_DAY?'disabled':'')+'<input type="date" id="tw-plan-week" '+dateBounds+' aria-label="选择工作周" value="'+esc(start)+'">'+button('next-week','下一周','',false,end===MAX_DAY?'disabled':'')+itemButton('this-week','本周','')+'</div>'+
-    '<div class="tw-plan-content">'+weeklyTaskList(ctx,week)+'</div></section>';
+    '<div class="tw-plan-content tw-plan-list">'+weeklyTaskList(ctx,week)+'</div></section>';
 }
 
 function data(ctx) { return ctx.state; }
