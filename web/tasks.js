@@ -85,12 +85,12 @@ function taskOrder(tasks, compare=(a,b)=>b.created_at.localeCompare(a.created_at
     if(!children.has(task.parent_id)) children.set(task.parent_id, []);
     children.get(task.parent_id).push(task);
   }
-  function visit(task, depth, parentPath='', rootId=task.id) {
+  function visit(task, depth, parentPath='') {
     if(seen.has(task.id)) return;
     seen.add(task.id);
     const path=parentPath?parentPath+' / '+task.title:task.title;
-    rows.push({task,depth,path,rootId});
-    for(const child of children.get(task.id)||[]) visit(child,depth+1,path,rootId);
+    rows.push({task,depth,path});
+    for(const child of children.get(task.id)||[]) visit(child,depth+1,path);
   }
   ordered.filter(t=>!ids.has(t.parent_id)).forEach(t=>visit(t,0));
   ordered.forEach(t=>visit(t,0));
@@ -103,9 +103,8 @@ function taskChoices(tasks,selected,include=()=>true) {
 
 const expandedTasks=new Set();
 
-function taskListHTML(ordered,matches,filtered) {
-  if(!matches.length)return '<p class="tw-empty-filter">没有匹配的任务</p>';
-  const included=new Set(matches.map(({task})=>task.id));
+function taskListHTML(ordered,included,filtered) {
+  if(!included.size)return '<p class="tw-empty-filter">没有匹配的任务</p>';
   const roots=[], levels=[roots];
   for(const row of ordered){
     const siblings=levels[row.depth];
@@ -515,18 +514,24 @@ function bindLibrary(ctx,page) {
     periodOptions(week,'全部周',period.weeks,period.week);
     filters={q:query.value,kind:kind.value,status:status.value,year:period.year,month:period.month,week:period.week};
     const term=filters.q.trim().toLowerCase();
-    const periodRoots=period.year
-      ? new Set(ordered.filter(({task})=>period.matches(task)).map(row=>row.rootId))
-      : null;
-    const matches=ordered.filter(({task,path,rootId})=>(!periodRoots||periodRoots.has(rootId))
+    const matches=ordered.filter(({task,path})=>period.matches(task)
       && path.toLowerCase().includes(term) && (!filters.kind||task.kind===filters.kind)
       && (!filters.status||task.status===filters.status));
+    const visibleIds=new Set(matches.map(({task})=>task.id));
+    if(period.year){
+      // Visit children before parents to include each matching path up to its root.
+      for(let i=ordered.length-1;i>=0;i--){
+        const {task,depth}=ordered[i];
+        if(depth && visibleIds.has(task.id))visibleIds.add(task.parent_id);
+      }
+    }
     results.hidden=!Object.values(filters).some(Boolean);
     count.textContent='找到 '+matches.length+' 项任务';
-    list.innerHTML=taskListHTML(ordered,matches,!results.hidden);
+    list.innerHTML=taskListHTML(ordered,visibleIds,!results.hidden);
     const wanted=initial?ctx.id:current?.id;
     const missing=initial && wanted && !ctx.state.tasks.some(t=>t.id===wanted);
-    const selected=matches.find(row=>row.task.id===wanted) || (!missing && matches[0]);
+    const selectable=workbench.dataset.detail==='true' && visibleIds.has(wanted)?ordered:matches;
+    const selected=selectable.find(row=>row.task.id===wanted) || (!missing && matches[0]);
     showDetail(selected?.task||null,missing);
     if(!selected && !missing)workbench.dataset.detail='false';
     if(!initial || (wanted && !missing && selected?.task.id!==wanted))writeRoute();
