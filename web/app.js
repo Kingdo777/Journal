@@ -225,7 +225,6 @@ function weekDayCard(ctx,overview,day){
 }
 function home(ctx,overview){
   const {monday,start,end,weekly,byPlan,planNumbers}=overview;
-  const statusCount=Object.fromEntries(Object.keys(statusLabel).map(k=>[k,weekly.filter(p=>p.status===k).length]));
   const ranges='<div class="range-control"><button type="button" data-week="-1" aria-label="上一周"'+(start===MIN_DAY?' disabled':'')+'>'+icon('back')+'</button><button type="button" data-week="0">本周</button><button type="button" data-week="1" aria-label="下一周"'+(end===MAX_DAY?' disabled':'')+'>'+icon('next')+'</button></div>';
   const planUrl=nav('plan',{day:ctx.day});
   const list=renderTaskTree(overview.tree,({task,plan:p,children})=>{
@@ -244,14 +243,19 @@ function home(ctx,overview){
       esc(statusLabel[p.status])+'</span>'+icon('down')+'</summary><div class="goal-body">'+
       (rows?'<ul>'+rows+'</ul>':'本周暂无已确认进展。')+'</div></details>';
   });
-  const days=Array.from({length:7},(_,offset)=>shift(monday,offset)).filter(inRange).map(day=>weekDayCard(ctx,overview,day)).join('');
+  const weekDates=Array.from({length:7},(_,offset)=>shift(monday,offset)).filter(inRange);
+  const todayIndex=weekDates.indexOf(ctx.today);
+  if(todayIndex>0){
+    weekDates.splice(todayIndex,1);
+    weekDates.unshift(ctx.today);
+  }
+  const days=weekDates.map(day=>weekDayCard(ctx,overview,day)).join('');
   const endYear=start.slice(0,4)===end.slice(0,4)?'':end.slice(0,4)+' 年 ';
   return '<div class="home-head"><div><h1>本周总览</h1><p class="home-range">'+start.slice(0,4)+' 年 · '+dateLabel(start)+' — '+endYear+dateLabel(end)+'</p></div>'+ranges+'</div>'+
     '<div class="home-grid"><section class="home-card"><div class="home-card-head"><h2>本周计划</h2><a href="'+planUrl+'">进入周计划</a></div>'+
     (weekly.length?'<div class="goal-head"><span>任务截止日</span><span>状态</span></div>'+list:empty('本周尚未安排任务。'))+'</section>'+
-    '<aside class="home-card"><div class="home-card-head"><h2>任务进度</h2></div><div class="week-count"><b>'+statusCount.done+'</b> / '+weekly.length+' 项已完成</div><div class="goal-bar">'+['done','active','paused','dropped'].filter(k=>statusCount[k]).map(k=>'<i class="'+k+'" style="flex:'+statusCount[k]+'"></i>').join('')+'</div><div class="legend">'+['active','done','paused','dropped'].map(k=>'<span class="status-tag '+k+'">'+statusLabel[k]+'<b>'+statusCount[k]+'</b></span>').join('')+'</div></aside></div>'+
-    '<section class="week-journal"><div class="week-journal-head"><h2>每日进展</h2><a href="'+nav('day',{day:ctx.day})+'">查看日报</a></div>'+
-    '<div class="week-days">'+days+'</div></section>';
+    '<section class="home-card week-journal"><div class="home-card-head"><h2>每日进展</h2><a href="'+nav('day',{day:ctx.day})+'">查看日报</a></div>'+
+    '<div class="week-days">'+days+'</div></section></div>';
 }
 function bindHome(ctx,overview){
   view.querySelectorAll('[data-week]').forEach(button=>button.onclick=()=>{
