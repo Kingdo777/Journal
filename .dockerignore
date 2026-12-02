@@ -1,11 +1,7 @@
 **
-!server.py
-!domain.py
-!reports.py
-!assistant_service.py
-!assistant_intents.py
-!journal_operations.py
-!collector.py
+!/*.py
+/build_windows.py
+/sample.py
 !system_prompt.txt
 !web/
 !web/**
