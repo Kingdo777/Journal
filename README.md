@@ -12,6 +12,20 @@
 
 桌面环境会尝试自动打开浏览器。终端会显示本机访问地址。按 Ctrl+C 停止服务。可以用 `./start-journal.sh --data-dir ./journal-data` 指定数据目录。
 
+## Docker 启动（Linux）
+
+在装有 Docker Engine 的主机上运行以下脚本。
+
+```sh
+./start-docker.sh
+```
+
+脚本先构建镜像 `work-journal:local`，成功后在前台启动容器 `work-journal`。容器使用主机网络，固定监听 `0.0.0.0:3002`，可通过 [工作手记](http://127.0.0.1:3002) 访问。端口已占用时会报错退出。按 Ctrl+C 或在另一终端执行 `docker stop work-journal` 即可停止。
+
+默认把项目的 `data/` 挂载到容器内的 `/data`，沿用已有记录和附件。重新运行脚本会重新构建镜像并使用同一数据目录。可用 `WORKLOG_DATA_DIR=/srv/journal/data ./start-docker.sh` 指定其他目录。默认基础镜像为 `python:3.11-slim`，设置 `PYTHON_IMAGE` 可使用本地缓存的 Python 镜像或镜像站地址。
+
+如需在容器里使用 Codex 采集，可向脚本传入 Docker 的 `--mount` 参数，将会话目录只读挂载到 `/codex/sessions`，并将所选项目目录只读挂载到与主机相同的绝对路径。
+
 ## Windows 启动
 
 解压整个压缩包到可写文件夹，双击 **start-journal.cmd**。Windows x64 发行包自带 Python 运行环境。浏览器会打开工作手记。使用期间保持启动窗口运行，结束时按 Ctrl+C 或关闭窗口。

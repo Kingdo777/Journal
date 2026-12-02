@@ -1,0 +1,16 @@
+**
+!server.py
+!domain.py
+!reports.py
+!assistant_service.py
+!assistant_intents.py
+!journal_operations.py
+!collector.py
+!system_prompt.txt
+!web/
+!web/**
+!skills/
+!skills/work-journal/
+!skills/work-journal/SKILL.md
+!skills/work-journal/references/
+!skills/work-journal/references/api.md
