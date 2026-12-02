@@ -6,7 +6,11 @@ project_dir=${launcher%/*}
 data_dir=${WORKLOG_DATA_DIR:-"$project_dir/data"}
 image=work-journal:local
 
-docker build --build-arg PYTHON_IMAGE --tag "$image" "$project_dir"
+if [ -z "${PYTHON_IMAGE:-}" ]; then
+    PYTHON_IMAGE=$(sed -n 's/\r$//; s/^PYTHON_IMAGE=//p' "$project_dir/.env")
+fi
+: "${PYTHON_IMAGE:?请在项目根目录的 .env 中设置 PYTHON_IMAGE}"
+docker build --build-arg "PYTHON_IMAGE=$PYTHON_IMAGE" --tag "$image" "$project_dir"
 
 umask 077
 mkdir -p -- "$data_dir"

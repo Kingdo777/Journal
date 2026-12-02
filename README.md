@@ -24,7 +24,9 @@
 
 容器使用主机网络，固定监听 `0.0.0.0:3002`，端口已占用时会报错退出。启动后可访问[工作手记](http://127.0.0.1:3002)。
 
-默认把项目的 `data/` 挂载到容器内的 `/data`，沿用已有记录和附件。可用 `WORKLOG_DATA_DIR=/srv/journal/data ./start.sh` 指定其他目录。默认基础镜像为 `python:3.11-slim`，设置 `PYTHON_IMAGE` 可使用本地缓存的 Python 镜像或镜像站地址。
+基础镜像由项目根目录的 `.env` 指定。修改其中的 `PYTHON_IMAGE=镜像名:标签` 后，再运行 `./start.sh` 即可生效。可填写带仓库地址的 Debian 系 Python 镜像。需要临时覆盖时，也可以在启动命令前设置同名环境变量。
+
+默认把项目的 `data/` 挂载到容器内的 `/data`，沿用已有记录和附件。可用 `WORKLOG_DATA_DIR=/srv/journal/data ./start.sh` 指定其他目录。
 
 如需在容器里使用 Codex 采集，可向脚本传入 Docker 的 `--mount` 参数，将会话目录只读挂载到 `/codex/sessions`，并将所选项目目录只读挂载到与主机相同的绝对路径。
 
