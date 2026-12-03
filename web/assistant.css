@@ -7,10 +7,12 @@
 .wa-tabs button,.wa-assistant-tabs button{display:inline-flex;align-items:center;gap:6px;border-bottom:2px solid transparent;border-radius:0;margin:0 0 -1px;padding:0 0 12px;font-size:13px;font-weight:550}
 .wa-tabs button.active,.wa-assistant-tabs button.active{color:var(--wa-green);border-bottom-color:var(--wa-green)}
 .wa-settings-body{padding-top:24px}
-.wa-updates:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin:-12px 0 20px}
+.wa-updates{margin:-12px 0 20px}
+.wa-update-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
 .wa-updates p{margin:0;color:var(--wa-sub);font-size:13px;line-height:1.5}
 .wa-update-actions{display:flex;align-items:center;gap:12px}
-.wa-update-actions [hidden]{display:none}
+.wa-updates [hidden]{display:none}
+.wa-proxy-form:not([hidden]){display:grid;gap:12px;max-width:32rem;margin-top:12px;padding:16px;border:1px solid var(--wa-line);border-radius:8px;background:white}
 .wa-model-layout{display:grid;grid-template-columns:minmax(155px,.36fr) minmax(340px,1.55fr);gap:20px;align-items:start}
 .wa-model-rail{display:flex;flex-direction:column;gap:3px;position:sticky;top:14px;min-width:0}
 .wa-kicker{margin:3px 10px 8px;font-size:11px;color:var(--wa-dim);font-weight:600;letter-spacing:.07em}

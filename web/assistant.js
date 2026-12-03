@@ -797,9 +797,15 @@ export function renderSettings(ctx) {
   const tabs=[['models','模型连接'],['preferences','助手提示词']];
   if(showCodexCollection)tabs.push(['collector','Codex 取材']);
   return '<div class="wa-settings" id="wa-settings"><header class="wa-page-head"><h1>设置</h1>'+
-    '<div class="wa-updates" data-update-controls hidden><p data-update-status role="status"></p>'+
+    '<div class="wa-updates" data-update-controls hidden><div class="wa-update-summary"><p data-update-status role="status"></p>'+
     '<div class="wa-update-actions"><button type="button" class="btn" data-check-update>检查更新</button>'+
-    '<a class="wa-link" href="https://github.com/Kingdo777/Journal/releases" target="_blank" rel="noopener noreferrer">版本记录</a></div></div></header>'+
+    '<button type="button" class="wa-link" data-toggle-proxy aria-controls="wa-update-proxy" aria-expanded="false" hidden>更新代理</button>'+
+    '<a class="wa-link" href="https://github.com/Kingdo777/Journal/releases" target="_blank" rel="noopener noreferrer">版本记录</a></div></div>'+
+    '<form class="wa-proxy-form" id="wa-update-proxy" hidden>'+
+    formField('更新代理地址','<input name="proxy_url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="127.0.0.1:7890" disabled>',
+      '检查版本和下载更新包时支持免认证的 HTTP 代理。留空并保存可使用系统代理。')+
+    '<div class="wa-actions"><button class="btn primary" type="submit" disabled>保存代理</button>'+
+    '<button class="btn" type="button" data-retry-proxy hidden>重新读取</button><output class="wa-output" aria-live="polite"></output></div></form></div></header>'+
     '<nav class="wa-tabs" aria-label="设置分类">'+
     tabs.map(([id,label])=>'<button type="button" data-wa-tab="'+id+'" class="'+(settingsUI.tab===id?'active':'')+'">'+label+'</button>').join('')+
     '</nav><div class="wa-settings-body">'+({models:modelsHTML,preferences:prefsHTML,collector:collectorHTML}[settingsUI.tab])(ctx)+'</div></div>';
@@ -873,14 +879,38 @@ async function readUpdateStatus() {
 function bindUpdateControls(panel, ctx) {
   const output = panel.querySelector('[data-update-status]');
   const button = panel.querySelector('[data-check-update]');
+  const toggle = panel.querySelector('[data-toggle-proxy]');
+  const form = panel.querySelector('.wa-proxy-form');
+  const address = form.elements.proxy_url, save = form.querySelector('[type=submit]');
+  const retry = form.querySelector('[data-retry-proxy]'), feedback = form.querySelector('output');
+  let savedUrl = null, proxyBusy = false, repairProxy = false;
   let revision = 0, timer;
+
+  function proxyChanged() {
+    return repairProxy || (savedUrl !== null && address.value.trim() !== savedUrl);
+  }
+
+  function showProxy(open) {
+    form.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+  }
+
+  function proxyMessage(text, ok) {
+    feedback.textContent = text;
+    feedback.dataset.ok = String(ok);
+  }
 
   function display(update) {
     panel.hidden = !update?.enabled;
     if (panel.hidden) return;
     const busy = Boolean(manualUpdateCheck) || update.status === 'busy';
-    button.hidden = !update.can_check;
-    button.disabled = busy;
+    button.hidden = toggle.hidden = !update.can_check;
+    if (toggle.hidden) showProxy(false);
+    button.disabled = busy || proxyBusy;
+    button.textContent = proxyChanged() ? '保存并检查更新' : '检查更新';
+    address.disabled = proxyBusy || (savedUrl === null && !repairProxy);
+    save.disabled = proxyBusy || !proxyChanged();
+    retry.hidden = savedUrl !== null || proxyBusy;
     let note = '已启用自动更新';
     if (busy) note = '正在检查并下载可用更新…';
     else if (update.status === 'error') note = update.message || '暂时无法检查更新';
@@ -913,6 +943,66 @@ function bindUpdateControls(panel, ctx) {
       timer = setTimeout(refresh, lastUpdateStatus?.status === 'busy' ? 1500 : 15000);
     }
   }
-  button.addEventListener('click', () => refresh(true));
+  async function readProxy() {
+    proxyBusy = true;
+    repairProxy = false;
+    feedback.textContent = '正在读取代理设置…';
+    display(lastUpdateStatus);
+    try {
+      const response = await fetch('/api/update-proxy', {cache:'no-store'});
+      if (response.status === 400) {
+        savedUrl = null;
+        address.value = '';
+        repairProxy = true;
+        proxyMessage('已保存的更新代理无效，请重新填写，或留空并保存以使用系统代理。', false);
+        return;
+      }
+      if (!response.ok) throw new Error('无法读取更新代理，请重试。');
+      const settings = await response.json();
+      savedUrl = address.value = settings.url;
+      feedback.textContent = '';
+    } catch {
+      savedUrl = null;
+      proxyMessage('无法读取更新代理，请重试。', false);
+    } finally {
+      proxyBusy = false;
+      display(lastUpdateStatus);
+    }
+  }
+
+  async function saveProxy() {
+    if (proxyBusy || !proxyChanged()) return false;
+    proxyBusy = true;
+    feedback.textContent = '正在保存代理设置…';
+    display(lastUpdateStatus);
+    try {
+      const settings = await ctx.api('update-proxy', {url:address.value.trim()});
+      savedUrl = address.value = settings.url;
+      repairProxy = false;
+      proxyMessage(savedUrl ? '更新代理已保存。' : '已恢复使用系统代理。', true);
+      return true;
+    } catch (error) {
+      proxyMessage(error instanceof TypeError ? '无法连接工作手记，请稍后重试。' : error.message, false);
+      return false;
+    } finally {
+      proxyBusy = false;
+      display(lastUpdateStatus);
+    }
+  }
+
+  toggle.onclick = () => {
+    showProxy(form.hidden);
+    if (!form.hidden && !proxyBusy && !proxyChanged()) void readProxy();
+  };
+  retry.onclick = readProxy;
+  address.oninput = () => {feedback.textContent = '';display(lastUpdateStatus);};
+  form.onsubmit = event => {event.preventDefault();void saveProxy();};
+  button.addEventListener('click', async () => {
+    if (proxyChanged()) {
+      showProxy(true);
+      if (!await saveProxy()) return;
+    }
+    await refresh(true);
+  });
   refresh();
 }

@@ -1,5 +1,6 @@
 """Exercise GitHub update staging without using an account or touching a real journal."""
 from contextlib import contextmanager
+from email.message import Message
 import hashlib
 import io
 import json
@@ -9,7 +10,8 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.request import Request
+from urllib.request import HTTPSHandler, ProxyHandler, Request
+from urllib.response import addinfourl
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -32,7 +34,7 @@ def github(build, payload, *, digest=None, body=None, on_download=None):
     release = {"tag_name": f"journal-v{build}", "draft": False, "prerelease": False,
                "assets": [{"id": 19, "name": updates.ASSET_NAME, "digest": "sha256:" + sha,
                            "size": len(payload), "state": "uploaded"}]}
-    def request(path, accept, token):
+    def request(path, accept, token, opener):
         if path == "/releases/latest":
             return io.BytesIO(json.dumps(release).encode())
         if path != "/releases/assets/19":
@@ -127,9 +129,57 @@ class AppUpdates(unittest.TestCase):
     def test_redirect_never_sends_token_to_asset_storage(self):
         req = Request(updates.REPO_API + "/releases/assets/19")
         req.add_unredirected_header("Authorization", "Bearer placeholder")
+        req.add_header("Proxy-Authorization", "Basic placeholder")
         handler = updates.GitHubRedirect()
         result = handler.redirect_request(req, None, 302, "", {}, "https://release-assets.githubusercontent.com/file")
         self.assertFalse(result.has_header("Authorization"))
+        self.assertFalse(result.has_header("Proxy-authorization"))
         for url in ("http://release-assets.githubusercontent.com/file", "https://release-assets.githubusercontent.com.test/file"):
             with self.assertRaises(updates.UpdateError):
                 handler.redirect_request(req, None, 302, "", {}, url)
+
+    def test_metadata_and_redirected_download_share_the_selected_update_proxy(self):
+        proxy = "http://proxy.example.test"
+        token = "placeholder"
+        tunnels = []
+        def respond(handler, req):
+            tunnels.append((req.host, req._tunnel_host, req.get_header("Authorization")))
+            headers = Message()
+            code = 200
+            if req.full_url == updates.REPO_API + "/releases/latest":
+                release = {"tag_name": "journal-v2", "draft": False, "prerelease": False, "assets": [{
+                    "id": 19, "name": updates.ASSET_NAME, "state": "uploaded", "size": len(self.payload),
+                    "digest": "sha256:" + hashlib.sha256(self.payload).hexdigest()}]}
+                body = json.dumps(release).encode()
+            elif req.full_url == updates.REPO_API + "/releases/assets/19":
+                code = 302
+                headers["Location"] = "https://release-assets.githubusercontent.com/app.zip"
+                body = b""
+            else:
+                self.assertEqual(req.full_url, "https://release-assets.githubusercontent.com/app.zip")
+                body = self.payload
+            response = addinfourl(io.BytesIO(body), headers, req.full_url, code)
+            response.msg = "Found" if code == 302 else "OK"
+            return response
+
+        with patch.object(updates, "get_update_proxy", return_value=proxy) as get_proxy, \
+             patch.object(updates, "github_token", return_value=token), \
+             patch("urllib.request.proxy_bypass", return_value=True), \
+             patch.object(HTTPSHandler, "https_open", respond):
+            self.assertEqual(self.check()["status"], "ready")
+        get_proxy.assert_called_once_with(self.root)
+        self.assertEqual(tunnels, [
+            ("proxy.example.test:80", "api.github.com", "Bearer placeholder"),
+            ("proxy.example.test:80", "api.github.com", "Bearer placeholder"),
+            ("proxy.example.test:80", "release-assets.githubusercontent.com", None),
+        ])
+
+    def test_unconfigured_update_uses_system_proxy(self):
+        system_proxies = {"https": "http://proxy.example.test:3128"}
+        with patch("urllib.request.getproxies", return_value=system_proxies), github(2, self.payload) as api:
+            self.assertEqual(self.check()["status"], "ready")
+        metadata, download = api.call_args_list
+        opener = metadata.args[-1]
+        self.assertIs(opener, download.args[-1])
+        handler = next(h for h in opener.handlers if type(h) is ProxyHandler)
+        self.assertEqual(handler.proxies, system_proxies)

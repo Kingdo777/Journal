@@ -1,4 +1,5 @@
 """Exercise the portable Windows launchers with real processes and a temporary journal."""
+import base64
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -211,7 +212,7 @@ class WindowsHostTests(unittest.TestCase):
 
         (self.app / "journal-install.json").write_text('{"build":1,"edition":"lite"}')
         with (self.app / "journal_update.py").open("a", encoding="utf-8") as updater:
-            updater.write("\ngithub_token = lambda: None\nrelease_info = lambda token: (1, [])\n")
+            updater.write("\ngithub_token = lambda: None\nrelease_info = lambda token, opener: (1, [])\n")
         with patch.dict(os.environ, {"WORKJOURNAL_INSTALL_ROOT": str(self.app)}):
             desktop, ready = self.start(*args)
         self.assertEqual(ready, "EXTERNAL " + self.url)
@@ -221,11 +222,24 @@ class WindowsHostTests(unittest.TestCase):
             if time.monotonic() >= deadline:
                 self.fail("automatic update did not finish")
             time.sleep(.05)
-        desktop.stdin.write("CHECK\n")
-        desktop.stdin.flush()
-        reply = Queue()
-        Thread(target=lambda: reply.put(desktop.stdout.readline().strip()), daemon=True).start()
-        self.assertEqual(reply.get(timeout=5), "UPDATE 桌面应用已是最新版本。")
+        def command(line):
+            desktop.stdin.write(line + "\n")
+            desktop.stdin.flush()
+            reply = Queue()
+            Thread(target=lambda: reply.put(desktop.stdout.readline().rstrip("\r\n")), daemon=True).start()
+            return reply.get(timeout=5)
+
+        self.assertEqual(command("GETPROXY"), "PROXY ")
+        endpoint = "http://127.0.0.1:7890"
+        self.assertEqual(command("SETPROXY " + base64.b64encode(endpoint.encode()).decode()), "PROXY " + endpoint)
+        self.assertEqual(command("GETPROXY"), "PROXY " + endpoint)
+        self.assertTrue(command("SETPROXY invalid-data").startswith("ERROR "))
+        self.assertEqual(command("GETPROXY"), "PROXY " + endpoint)
+        self.assertEqual(command("CHECK"), "UPDATE 桌面应用已是最新版本。")
+        (self.app / ".journal-updates/proxy.json").write_text("{")
+        self.assertTrue(command("GETPROXY").startswith("ERROR "))
+        self.assertEqual(command("SETPROXY "), "PROXY ")
+        self.assertEqual(command("GETPROXY"), "PROXY ")
         desktop.stdin.close()
         self.assertEqual(desktop.wait(timeout=10), 0)
         self.assertIsNone(website.poll())

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import errno
 import hashlib
+from ipaddress import IPv6Address
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import subprocess
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 
@@ -42,7 +43,23 @@ class GitHubRedirect(HTTPRedirectHandler):
         if url.scheme != "https" or url.netloc not in DOWNLOAD_HOSTS:
             raise UpdateError("更新下载地址无效。")
         # Authorization is an unredirected header, only sent to the original API endpoint.
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # System proxy credentials apply only if the next host also uses that proxy.
+        redirected.remove_header("Proxy-authorization")
+        return redirected
+
+
+class UpdateProxy(ProxyHandler):
+    def __init__(self, address):
+        super().__init__({})
+        url = urlsplit(address)
+        # HTTPSConnection would otherwise assume 443 for the HTTP proxy itself.
+        self.hostport = url.netloc if url.port is not None else url.netloc + ":80"
+
+    def https_open(self, req):
+        # Always tunnel update traffic through the explicitly selected HTTP proxy,
+        # even when the system bypass list includes GitHub.
+        req.set_proxy(self.hostport, "http")
 
 
 def github_token():
@@ -70,15 +87,15 @@ def github_token():
     return None
 
 
-def api_request(endpoint, accept, token):
+def api_request(endpoint, accept, token, opener):
     req = Request(REPO_API + endpoint, headers={"Accept": accept, "User-Agent": "WorkJournal-Updater"})
     if token:
         req.add_unredirected_header("Authorization", "Bearer " + token)
-    return build_opener(GitHubRedirect()).open(req, timeout=15)
+    return opener.open(req, timeout=15)
 
 
-def release_info(token):
-    with api_request("/releases/latest", "application/vnd.github+json", token) as response:
+def release_info(token, opener):
+    with api_request("/releases/latest", "application/vnd.github+json", token, opener) as response:
         raw = response.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise UpdateError("版本资料过大。")
@@ -106,10 +123,10 @@ def update_asset(assets):
     return asset_id, size, sha[1]
 
 
-def download_asset(target, asset_id, size, expected_sha, token):
+def download_asset(target, asset_id, size, expected_sha, token, opener):
     digest = hashlib.sha256()
     received = 0
-    with api_request(f"/releases/assets/{asset_id}", "application/octet-stream", token) as response, target.open("xb") as out:
+    with api_request(f"/releases/assets/{asset_id}", "application/octet-stream", token, opener) as response, target.open("xb") as out:
         while True:
             chunk = response.read(min(1024 * 1024, size + 1 - received))
             if not chunk:
@@ -200,6 +217,50 @@ def atomic_text(path, contents):
         tmp_path.unlink(missing_ok=True)
 
 
+def normalize_proxy_url(value):
+    invalid = "请输入 HTTP 代理地址，例如 http://127.0.0.1:7890，地址中请勿包含账号、密码或路径。"
+    if not isinstance(value, str) or len(value) > 512:
+        raise ValueError(invalid)
+    value = value.strip(" ")
+    if not value:
+        return ""
+    address = re.fullmatch(r"(?i:http://)?(\[[0-9a-fA-F:.]+\]|[\w.-]+)(?::([0-9]{1,5}))?/?", value)
+    if not address:
+        raise ValueError(invalid)
+    host, port = address.groups()
+    try:
+        if host.startswith("["):
+            host = f"[{IPv6Address(host[1:-1])}]"
+        else:
+            host = host.encode("idna").decode("ascii").lower()
+            label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            if len(host.rstrip(".")) > 253 or not all(re.fullmatch(label, part) for part in host.removesuffix(".").split(".")):
+                raise ValueError
+    except ValueError:
+        raise ValueError(invalid) from None
+    if port is not None and not 1 <= int(port) <= 65535:
+        raise ValueError(invalid)
+    return "http://" + host + (f":{int(port)}" if port is not None else "")
+
+
+def get_update_proxy(root):
+    path = Path(root) / ".journal-updates" / "proxy.json"
+    try:
+        return normalize_proxy_url(json.loads(path.read_text(encoding="utf-8"))["url"])
+    except FileNotFoundError:
+        return ""
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("更新代理配置无效，请在设置中重新保存。") from None
+
+
+def set_update_proxy(root, value):
+    url = normalize_proxy_url(value)
+    state = Path(root) / ".journal-updates"
+    state.mkdir(exist_ok=True)
+    atomic_text(state / "proxy.json", json.dumps({"url": url}))
+    return url
+
+
 def installed_build(root):
     install = json.loads((root / "journal-install.json").read_text(encoding="utf-8"))
     base = install["build"]
@@ -273,8 +334,13 @@ def get_update_status(root, running_directory, *, last_check=None):
 def staged_update(root, state):
     base = installed_build(root)
     active = active_build(state, base)
+    try:
+        address = get_update_proxy(root)
+    except ValueError as exc:
+        raise UpdateError(str(exc)) from exc
+    opener = build_opener(UpdateProxy(address) if address else ProxyHandler(), GitHubRedirect())
     token = github_token()
-    build, assets = release_info(token)
+    build, assets = release_info(token, opener)
     if build < active or build == active and (active == base or (state / "versions" / str(active)).is_dir()):
         return {"status": "current", "build": active}
     asset_id, size, digest = update_asset(assets)
@@ -289,7 +355,7 @@ def staged_update(root, state):
     else:
         with tempfile.TemporaryDirectory(dir=state, prefix="stage-") as folder:
             work = Path(folder)
-            download_asset(work / "app.zip", asset_id, size, digest, token)
+            download_asset(work / "app.zip", asset_id, size, digest, token, opener)
             app = work / "app"
             app.mkdir()
             unpack_app(work / "app.zip", app)
@@ -320,7 +386,7 @@ def check_for_update(root):
             except UpdateError as exc:
                 result = {"status": "error", "message": str(exc)}
             except (URLError, TimeoutError, ConnectionError):
-                result = {"status": "error", "message": "无法连接更新服务，请检查网络后重试。"}
+                result = {"status": "error", "message": "无法连接更新服务，请检查网络和更新代理设置后重试。"}
             except Exception:
                 # Corrupt archives, interrupted HTTP reads and disk failures must leave the running app usable.
                 result = {"status": "error", "message": "无法验证或保存更新，请检查安装目录和可用磁盘空间。"}

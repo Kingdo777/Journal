@@ -1,5 +1,6 @@
 """Share one Windows HTTP service between the console and desktop windows."""
 import argparse
+import base64
 from contextlib import ExitStack
 import hashlib
 from http.client import HTTPConnection, HTTPException
@@ -98,6 +99,26 @@ def desktop_update_message(install):
     return "桌面应用已是最新版本。"
 
 
+def desktop_update_command(install, line):
+    from journal_update import get_update_proxy, set_update_proxy
+
+    if line == b"CHECK":
+        return "UPDATE " + desktop_update_message(install)
+    try:
+        if line == b"GETPROXY":
+            return "PROXY " + get_update_proxy(install)
+        if line.startswith(b"SETPROXY "):
+            address = base64.b64decode(line[9:], validate=True).decode("utf-8")
+            return "PROXY " + set_update_proxy(install, address)
+    except ValueError:
+        if line == b"GETPROXY":
+            return "ERROR 已保存的更新代理地址无效，请重新设置。"
+        return "ERROR 请输入有效的 HTTP 代理地址，例如 http://127.0.0.1:7890。留空可使用系统代理。"
+    except OSError:
+        return "ERROR 无法读写更新代理设置，请检查安装目录的权限。"
+    return "ERROR 无法识别桌面更新命令。"
+
+
 def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False, update_control=False):
     key = service_key(data)
     with ExitStack() as resources:
@@ -122,8 +143,7 @@ def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False,
                 try:
                     if native_updates:
                         for line in sys.stdin.buffer:
-                            if line.rstrip(b"\r\n") == b"CHECK":
-                                print("UPDATE " + desktop_update_message(install), flush=True)
+                            print(desktop_update_command(install, line.rstrip(b"\r\n")), flush=True)
                     else:
                         sys.stdin.buffer.read()
                 finally:

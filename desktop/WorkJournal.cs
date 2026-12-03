@@ -7,6 +7,7 @@ using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -176,7 +177,7 @@ internal sealed class WorkJournal : Form
             status.Text = "正在打开工作手记…";
             var browser = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(browser);
-            if (external) AddDesktopUpdateButton();
+            if (external) AddDesktopUpdateControls();
             status.BringToFront();
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                           "WorkJournal", "WebView2");
@@ -211,36 +212,89 @@ internal sealed class WorkJournal : Form
         }
     }
 
-    private void AddDesktopUpdateButton()
+    private async Task<string> UpdateCommand(string command, string prefix)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(command + "\n");
+        Stream pipe = helper.StandardInput.BaseStream;
+        pipe.Write(bytes, 0, bytes.Length);
+        pipe.Flush();
+        string reply = await helper.StandardOutput.ReadLineAsync();
+        if (reply != null && reply.StartsWith(prefix, StringComparison.Ordinal))
+            return reply.Substring(prefix.Length);
+        if (reply != null && reply.StartsWith("ERROR ", StringComparison.Ordinal))
+            throw new InvalidOperationException(reply.Substring(6));
+        throw new IOException("未收到桌面更新服务的答复。");
+    }
+
+    private async Task EditUpdateProxy()
+    {
+        string address = "";
+        try { address = await UpdateCommand("GETPROXY", "PROXY "); }
+        catch (InvalidOperationException error)
+        {
+            if (!closing) MessageBox.Show(this, error.Message, "更新代理设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        if (closing) return;
+        using (var dialog = new Form {
+            Text = "更新代理设置", StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
+            AutoScaleMode = AutoScaleMode.Dpi, ClientSize = new Size(424, 122)
+        })
+        {
+            var label = new Label { Text = "HTTP 代理地址（留空使用系统代理）", AutoSize = true, Location = new Point(12, 12) };
+            var field = new TextBox { Text = address, Location = new Point(12, 36), Width = 400, MaxLength = 512 };
+            var save = new Button { Text = "保存", DialogResult = DialogResult.OK, Location = new Point(254, 82) };
+            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Location = new Point(337, 82) };
+            dialog.Controls.AddRange(new Control[] { label, field, save, cancel });
+            dialog.AcceptButton = save;
+            dialog.CancelButton = cancel;
+            dialog.ActiveControl = field;
+            while (!closing && dialog.ShowDialog(this) == DialogResult.OK)
+            {
+                string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(field.Text));
+                try
+                {
+                    await UpdateCommand("SETPROXY " + encoded, "PROXY ");
+                    return;
+                }
+                catch (InvalidOperationException error)
+                {
+                    if (!closing) MessageBox.Show(this, error.Message, dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+    }
+
+    private void AddDesktopUpdateControls()
     {
         var strip = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, TabStop = true };
         var button = new ToolStripButton("检查桌面更新") { Alignment = ToolStripItemAlignment.Right };
-        button.Click += async (sender, ev) => {
-            button.Enabled = false;
-            button.Text = "正在检查桌面更新…";
+        var proxy = new ToolStripButton("更新代理设置") { Alignment = ToolStripItemAlignment.Right };
+        EventHandler dispatch = async (sender, ev) => {
+            // Both controls share the helper's request/reply pipe.
+            strip.Enabled = false;
             try
             {
-                byte[] command = Encoding.ASCII.GetBytes("CHECK\n");
-                Stream pipe = helper.StandardInput.BaseStream;
-                pipe.Write(command, 0, command.Length);
-                pipe.Flush();
-                string reply = await helper.StandardOutput.ReadLineAsync();
-                if (closing) return;
-                string message = reply != null && reply.StartsWith("UPDATE ", StringComparison.Ordinal)
-                    ? reply.Substring(7) : "未收到桌面更新结果，请重试。";
-                MessageBox.Show(this, message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (sender == proxy) { await EditUpdateProxy(); return; }
+                button.Text = "正在检查桌面更新…";
+                string message = await UpdateCommand("CHECK", "UPDATE ");
+                if (!closing) MessageBox.Show(this, message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 if (!closing)
-                    MessageBox.Show(this, "无法取得桌面更新结果。", AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, error is InvalidOperationException ? error.Message : "无法与桌面更新服务通信。",
+                                    AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
-                if (!closing) { button.Enabled = true; button.Text = "检查桌面更新"; }
+                if (!closing) { strip.Enabled = true; button.Text = "检查桌面更新"; }
             }
         };
+        button.Click += dispatch;
+        proxy.Click += dispatch;
         strip.Items.Add(button);
+        strip.Items.Add(proxy);
         Controls.Add(strip);
         strip.SendToBack();
     }

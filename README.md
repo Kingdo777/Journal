@@ -55,6 +55,8 @@ py -3 build_windows.py release/WorkJournal-Windows-x64-lite.zip --system-webview
 
 平时照常使用即可。程序在启动后会自动检查，持续运行时每六小时再检查一次。下载期间可以继续记录工作，断网时也可以使用已安装的版本。
 
+需要代理时，在「设置」中打开「更新代理」，填写 HTTP 代理地址，例如 `127.0.0.1:7890`，然后选择「保存并检查更新」。自动检查和手动下载都会使用这个代理。地址留空并保存即可恢复系统代理。桌面窗口连接独立运行的网站时，使用窗口顶部的「更新代理设置」。
+
 更新来自项目的私有 GitHub 仓库。已通过 Git Credential Manager 登录且有该仓库读取权限的电脑可以直接更新。其他电脑可为当前用户设置环境变量 `WORKJOURNAL_UPDATE_TOKEN`，使用仅授权该仓库且具有 `Contents: read` 权限的 GitHub 令牌，重新打开工作手记后生效。更新状态和连接失败的原因可在「设置」查看。
 
 已启用自动更新的旧版会自动取得带「检查更新」按钮的版本。使用更早的 Windows x64 便携包时，请先关闭工作手记，将轻量版的 `WorkJournal-enable-updates-lite.zip` 或离线版的 `WorkJournal-enable-updates-offline.zip` 解压覆盖到原有 `WorkJournal.exe` 所在目录，然后重新打开。工作记录、附件和模型配置沿用既有的数据目录。[下载一次性补丁](https://github.com/Kingdo777/Journal/releases/tag/journal-v47033549175)
