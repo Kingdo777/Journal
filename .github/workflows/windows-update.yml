@@ -26,29 +26,7 @@ jobs:
           python-version: "3.12"
       - name: Run Windows tests
         run: python -B -m unittest discover -s tests -v
-      - id: runtime
-        name: Identify the pinned WebView2 cabinet
-        run: python -B -c "from build_windows import FIXED_SHA256; print('digest=' + FIXED_SHA256)" >> $env:GITHUB_OUTPUT
-      - id: cabinet
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/webview2-fixed.cab
-          key: webview2-x64-${{ steps.runtime.outputs.digest }}
-      - name: Download the pinned Microsoft runtime
-        if: steps.cabinet.outputs.cache-hit != 'true'
-        env:
-          CAB_URL: ${{ vars.WEBVIEW2_CAB_URL }}
-        shell: bash
-        run: |
-          set -eu
-          case "$CAB_URL" in
-            https://*.dl.delivery.mp.microsoft.com/*) ;;
-            *) echo "Configure WEBVIEW2_CAB_URL with the official Microsoft Fixed Version CAB URL." >&2; exit 1 ;;
-          esac
-          echo "::add-mask::$CAB_URL"
-          curl --silent --show-error --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
-            "$CAB_URL" --output "$RUNNER_TEMP/webview2-fixed.cab"
-      - name: Build and verify all three release assets
+      - name: Build and verify the lightweight package and app update
         shell: bash
         run: |
           python -B - <<'PY'
@@ -70,25 +48,25 @@ jobs:
           build(payload, Path(sdk), None, update_payload=True)
           with TemporaryDirectory() as temp:
               unpack_app(payload, Path(temp))
-          for edition, cabinet in (("lite", None), ("offline", scratch / "webview2-fixed.cab")):
-              package = release / f"WorkJournal-Windows-x64-{edition}.zip"
-              build(package, Path(sdk), cabinet, build_number=number)
-              with ZipFile(package) as archive:
-                  assert not archive.testzip()
-                  assert json.loads(archive.read("journal-install.json")) == {"edition": edition, "build": number}
-                  assert {"WorkJournal.exe", "start-journal.cmd", "runtime/python.exe"} <= set(archive.namelist())
-                  assert ("runtime/webview2/msedgewebview2.exe" in archive.namelist()) == (edition == "offline")
-                  if edition == "lite":
-                      with TemporaryDirectory() as temp:
-                          archive.extractall(temp)
-                          subprocess.run([str(Path(temp) / "runtime/python.exe"), "-B", "-m", "unittest",
-                                          "discover", "-s", "tests", "-q"], cwd=temp, check=True)
+          package = release / "WorkJournal-Windows-x64-lite.zip"
+          build(package, Path(sdk), None, build_number=number)
+          with ZipFile(package) as archive:
+              assert not archive.testzip()
+              assert json.loads(archive.read("journal-install.json")) == {"edition": "lite", "build": number}
+              assert {"WorkJournal.exe", "start-journal.cmd", "runtime/python.exe"} <= set(archive.namelist())
+              assert not any(name.startswith("runtime/webview2/") for name in archive.namelist())
+              with TemporaryDirectory() as temp:
+                  archive.extractall(temp)
+                  subprocess.run([str(Path(temp) / "runtime/python.exe"), "-B", "-m", "unittest",
+                                  "discover", "-s", "tests", "-q"], cwd=temp, check=True)
           PY
       - id: bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release-${{ github.run_attempt }}
-          path: release/WorkJournal-*.zip
+          path: |
+            release/WorkJournal-Windows-x64-lite.zip
+            release/WorkJournal-app-update.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -133,7 +111,7 @@ jobs:
           latest=true
           if (( ${newest:-0} > GITHUB_RUN_ID )); then latest=false; fi
 
-          asset_names=(WorkJournal-Windows-x64-lite.zip WorkJournal-Windows-x64-offline.zip WorkJournal-app-update.zip)
+          asset_names=(WorkJournal-Windows-x64-lite.zip WorkJournal-app-update.zip)
           if [[ -z "$existing" ]]; then
             web="https://github.com/$GH_REPO"
             {
@@ -151,7 +129,6 @@ jobs:
               echo "## Windows 下载"
               echo
               echo "- [轻量版]($web/releases/download/$tag/${asset_names[0]}) 使用系统已安装的 WebView2。"
-              echo "- [完整离线版]($web/releases/download/$tag/${asset_names[1]}) 自带 WebView2。"
               echo "- 已启用自动更新的用户可在工作手记「设置」中检查更新，程序会自动下载应用更新包。"
               echo
               echo "构建 $GITHUB_RUN_ID · [源代码 ${GITHUB_SHA:0:7}]($web/commit/$GITHUB_SHA)"

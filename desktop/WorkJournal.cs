@@ -105,7 +105,7 @@ internal sealed class WorkJournal : Form
     }
 
 #if SYSTEM_WEBVIEW2
-    private const string BrowserUnavailable = "轻量版需要系统的 Microsoft Edge WebView2 运行时。可使用完整离线包，或双击 start-journal.cmd 打开网站版。";
+    private const string BrowserUnavailable = "请安装 Microsoft Edge WebView2 运行时后重新打开桌面应用，或双击 start-journal.cmd 使用网站版。";
     private static string BrowserFolder()
     {
         return null; // The WebView2 SDK discovers the installed Evergreen Runtime.
