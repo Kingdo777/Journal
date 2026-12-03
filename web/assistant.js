@@ -248,7 +248,7 @@ function draftCard(a,msg,draft,idx) {
     '<button class="btn" type="button" data-draft-index="'+idx+'" data-msg="'+escape(msg.uid)+'">'+(draft.plan_id?'编辑':'选择任务并编辑')+'</button></div>')+'</div>';
 }
 function statusName(code){return ({active:'进行中',paused:'挂起',dropped:'放弃',done:'完成'})[code]||code;}
-const destinations={home:'本周总览',tasks:'任务库',task:'任务详情',plan:'周计划',reports:'工作报告',day:'日报',week:'周报',month:'月报',year:'年报',settings:'设置',assistant:'工作助手'};
+const destinations={home:'本周总览',tasks:'任务库',task:'任务详情',plan:'周计划',reports:'工作报告',day:'周报',week:'周报',month:'月报',year:'年报',settings:'设置',assistant:'工作助手'};
 function navigationLink(ctx,nav) {
   if(!nav||!Object.hasOwn(destinations,nav.page))return '';
   if(nav.page==='assistant'&&nav.focus==='attachments')return '<button class="btn" type="button" data-choose-attachment>选择附件</button>';
@@ -330,7 +330,7 @@ function chatHTML(a) {
     ['查看本周关键进展'],
     ['查看本周计划'],
     ['查看任务清单'],
-    ['查看本周周报','给我看本周周报']
+    ['查看周报','打开周报']
   ];
   const prompts=queries.map(([label,message=label])=>
     '<button type="button" data-example="'+escape(message)+'">'+escape(label)+'</button>').join('');

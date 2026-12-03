@@ -1,7 +1,9 @@
 import {reportCalendar, bindReportCalendar} from './report-calendar.js';
 import {linkifyText} from './text-links.js';
+import {clampDay, monday, shiftDay} from './date-range.js';
 
-const periodNames = {day: '日报', week: '周报', month: '月报', year: '年报'};
+const periodNames = {week: '周报', month: '月报', year: '年报'};
+const pendingGeneration = new Map();
 let selectedTab = 'text';
 
 function calendarDate(day) {
@@ -13,22 +15,19 @@ function dateLabel(report) {
     const [year, month] = report.start.split('-').map(Number);
     if (report.period === 'year') return year + ' 年';
     if (report.period === 'month') return year + ' 年 ' + month + ' 月';
-    if (report.period === 'week') {
-        const [endYear, endMonth, endDay] = report.end.split('-').map(Number);
-        const end = year === endYear ? endMonth + ' 月 ' + endDay + ' 日' : calendarDate(report.end);
-        return calendarDate(report.start) + ' — ' + end;
-    }
-    return calendarDate(report.day);
+    const [endYear, endMonth, endDay] = report.end.split('-').map(Number);
+    const end = year === endYear ? endMonth + ' 月 ' + endDay + ' 日' : calendarDate(report.end);
+    return calendarDate(report.start) + ' — ' + end;
 }
 
 function bodyHTML(text) {
-    return text.split(/\r?\n/).filter(line => line.trim() && !/^#\s/.test(line)).map(line => {
+    return text.split(/\r?\n/).filter(line => line.trim()).map(line => {
         let value = line.trim();
         const isChild = /^\s/.test(line);
         let tag = 'p', cls = '';
-        if (/^#{2,3}\s+/.test(value)) {
+        if (/^#{1,3}\s+/.test(value)) {
             tag = value.startsWith('### ') ? 'h4' : 'h3';
-            value = value.replace(/^#{2,3}\s+/, '');
+            value = value.replace(/^#{1,3}\s+/, '');
         } else if (/^[-*]\s+/.test(value)) {
             cls = 'rp-bullet';
             value = value.slice(2);
@@ -49,20 +48,10 @@ function relatedTasks(report, state) {
         related.set(task_id, task_path || related.get(task_id) || titles.get(task_id) || '任务');
     }
     report.entries.forEach(include);
-    for (const plan of report.plans) {
-        if (report.period !== 'day' || plan.due === report.day || plan.occurrences.includes(report.day)) {
-            include(plan);
-        }
-    }
+    report.plans.forEach(include);
     report.completions.forEach(include);
-    report.reopened.forEach(include);
-    for (const event of state.events) {
-        if (event.before && event.day >= report.start && event.day <= report.end &&
-            (event.after === 'paused' || event.after === 'dropped')) {
-            include(event);
-        }
-    }
-    if (report.period !== 'day') report.upcoming.forEach(include);
+    report.status_changes.forEach(include);
+    report.upcoming.forEach(include);
     return related;
 }
 
@@ -88,7 +77,33 @@ function archivesHTML(archives, esc) {
         }).join('') + '</details>';
 }
 
+function editionKey(period, day) {
+    return period + '/' + day.slice(0, period === 'month' ? 7 : 4);
+}
+
+function reportText(report) {
+    if (report.markdown) return bodyHTML(report.markdown);
+    return '<p class="rp-empty">' + (report.can_generate ? '这份' + periodNames[report.period] + '尚未生成。' :
+        '本期暂无可用于生成报告的工作记录。') + '</p>';
+}
+
+function generatedLabel(report) {
+    if (!report.generated_at) return '';
+    const date = new Date(report.generated_at);
+    return 'AI 生成于 ' + date.toLocaleString('zh-CN', {hour12:false});
+}
+
 export async function renderReport(ctx) {
+    const shell = '<section class="rp"><header class="rp-heading"><h1>工作报告</h1></header><div class="rp-layout">';
+    if (ctx.page === 'week') {
+        const start = monday(ctx.day);
+        const week = {period:'week', day:ctx.day, start:clampDay(start), end:clampDay(shiftDay(start, 6))};
+        ctx.report = week;
+        return shell + reportCalendar(ctx,week) + '<section class="rp-week" aria-labelledby="rp-title">' +
+            '<header class="rp-issue"><h2 id="rp-title">工作周报</h2><p>' + dateLabel(week) + '</p></header>' +
+            ctx.weekOverview() + '</section></div></section>';
+    }
+    ctx.pendingReport = pendingGeneration.get(editionKey(ctx.page,ctx.day));
     const report = await ctx.api('report.get', {period:ctx.page, day:ctx.day});
     ctx.report = report;
     const tasks = relatedTasks(report, ctx.state);
@@ -97,13 +112,16 @@ export async function renderReport(ctx) {
         '<button type="button" role="tab" id="rp-tab-' + key + '" aria-controls="rp-panel-' + key +
         '" aria-selected="' + (key === tab) + '" tabindex="' + (key === tab ? '0' : '-1') + '" data-rp-tab="' + key +
         '">' + label + (key === 'tasks' ? ' <span>' + tasks.size + '</span>' : '') + '</button>').join('');
-    return '<section class="rp"><header class="rp-heading"><h1>工作报告</h1></header><div class="rp-layout">' +
-        reportCalendar(ctx,report) + '<section class="rp-main" aria-labelledby="rp-title"><header class="rp-issue">' +
-        '<h2 id="rp-title">工作' + periodNames[report.period] + '</h2><p>' + ctx.esc(dateLabel(report)) + '</p></header>' +
+    return shell + reportCalendar(ctx,report) + '<section class="rp-main" aria-labelledby="rp-title"><header class="rp-issue">' +
+        '<div><h2 id="rp-title">工作' + periodNames[report.period] + '</h2><p>' + ctx.esc(dateLabel(report)) + '</p></div>' +
+        '<button type="button" class="btn primary" data-rp="generate"' + (report.can_generate ? '' : ' disabled') + '>' +
+        (report.markdown ? '重新生成' : '生成' + periodNames[report.period]) + '</button></header>' +
         '<div class="rp-tabs" role="tablist" aria-label="报告内容">' + tabs + '</div>' +
         '<div id="rp-panel-text" role="tabpanel" aria-labelledby="rp-tab-text"' + (tab === 'text' ? '' : ' hidden') +
-        '><article class="rp-prose" data-rp-body>' + bodyHTML(report.markdown) + '</article>' +
-        '<footer class="rp-tools"><button type="button" data-rp="copy">复制正文</button>' +
+        '><p class="rp-generation-status" role="status" data-rp-status hidden></p>' +
+        '<article class="rp-prose" data-rp-body>' + reportText(report) + '</article>' +
+        '<footer class="rp-tools"' + (report.markdown ? '' : ' hidden') + '><small data-rp-stamp>' +
+        ctx.esc(generatedLabel(report)) + '</small><button type="button" data-rp="copy">复制正文</button>' +
         '<button type="button" data-rp="download">导出 Markdown</button></footer>' + archivesHTML(report.archives,ctx.esc) + '</div>' +
         '<div id="rp-panel-tasks" role="tabpanel" aria-labelledby="rp-tab-tasks"' + (tab === 'tasks' ? '' : ' hidden') + '>' +
         tasksHTML(tasks,ctx,report) + '</div></section></div></section>';
@@ -136,6 +154,7 @@ export function bindReport(ctx) {
     const root = document.querySelector('#view .rp');
     const report = ctx.report;
     bindReportCalendar(root,ctx,report);
+    if (report.period === 'week') return;
 
     const tabs = [...root.querySelectorAll('[data-rp-tab]')];
     selectedTab = tabs.find(button => button.getAttribute('aria-selected') === 'true').dataset.rpTab;
@@ -158,6 +177,49 @@ export function bindReport(ctx) {
             next.focus();
         };
     }
+    const key = editionKey(report.period,report.day);
+    const generate = root.querySelector('[data-rp="generate"]');
+    const status = root.querySelector('[data-rp-status]');
+    const body = root.querySelector('[data-rp-body]');
+    async function showGeneration(promise) {
+        generate.disabled = true;
+        generate.textContent = '正在生成…';
+        status.hidden = false;
+        status.classList.remove('rp-error');
+        status.textContent = 'AI 正在整理本期工作记录。';
+        body.setAttribute('aria-busy', 'true');
+        try {
+            const edition = await promise;
+            if (!ctx.isCurrent()) return;
+            report.markdown = edition.markdown;
+            report.generated_at = edition.generated_at;
+            body.innerHTML = reportText(report);
+            root.querySelector('[data-rp-stamp]').textContent = generatedLabel(report);
+            root.querySelector('.rp-tools').hidden = false;
+            status.hidden = true;
+        } catch (error) {
+            if (!ctx.isCurrent()) return;
+            status.classList.add('rp-error');
+            status.textContent = (report.markdown ? '重新生成失败，已保留原报告。' : '生成失败。') +
+                (error.message || '请稍后再试。');
+        } finally {
+            if (ctx.isCurrent()) {
+                body.removeAttribute('aria-busy');
+                generate.disabled = !report.can_generate;
+                generate.textContent = report.markdown ? '重新生成' : '生成' + periodNames[report.period];
+            }
+        }
+    }
+    generate.onclick = () => {
+        if (generate.disabled || !ctx.isCurrent()) return;
+        select(tabs[0]);
+        const promise = ctx.api('report.generate', {period:report.period, day:report.day})
+            .finally(() => pendingGeneration.delete(key));
+        pendingGeneration.set(key,promise);
+        showGeneration(promise);
+    };
+    const inFlight = pendingGeneration.get(key) || ctx.pendingReport;
+    if (inFlight) showGeneration(inFlight);
     root.querySelector('[data-rp="copy"]').onclick = async () => {
         try { await copyText(report.markdown); ctx.toast('报告正文已复制'); }
         catch (error) { ctx.toast(error.message || '复制失败'); }

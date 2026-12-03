@@ -283,13 +283,160 @@ class HttpIntegrationTests(unittest.TestCase):
         self.call("entry.save", {"id": saved["id"], "title": "核验完成"})
         self.call("task.status", {"id": task, "status": "done"})
         self.call("task.status", {"id": task, "status": "active"})
-        for period in ("day", "week", "month", "year"):
+        for period in ("day", "week"):
             self.assertIn("核验完成", self.call("report.get", {"period": period, "day": today})["markdown"])
+        for period in ("month", "year"):
+            report = self.call("report.get", {"period": period, "day": today})
+            self.assertEqual(report["markdown"], "")
+            self.assertIn("核验完成", [entry["title"] for entry in report["entries"]])
         self.assertIn("初次验证", self.call("report.snapshot", {"id": before["id"]})["markdown"])
         self.assertEqual(http("GET", "/files/" + file["id"])[1], binary)
         self.assertEqual(http("GET", "/files/" + file["id"]+"?space=personal")[1], binary)
         self.assertEqual(http("GET", "/files/" + file["id"]+"?space=demo")[0], 404)
         self.assertEqual(http("POST", "/api/entry.save", {"plan_id": plan, "day": "2000-01-01", "title": "错周"})[0], 400)
+
+    def test_ai_report_reads_and_failed_regenerations_preserve_the_saved_edition(self):
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2026, 4, 7)))
+        self.add_model()
+        month = {"period":"month", "day":"2026-04-01"}
+        task = self.call("task.save", {"title":"交付验收"})["id"]
+        self.call("entry.save", {"task_id":task, "day":"2026-04-02", "title":"完成回归",
+                                 "detail":"24 项验收用例全部通过。", "is_key":True})
+        first = "## 主要成果\n交付验收完成回归，24 项用例全部通过。"
+        second = "## 交付质量\n两轮回归均通过；第二轮覆盖了新增的兼容性用例。"
+        def complete(profile, system, messages, **kwargs):
+            source = messages[-1]["content"]
+            self.assertIn("24 项验收用例全部通过", source)
+            # Recording progress must remain possible while a model is producing a report.
+            with closing(server.connection()) as writer:
+                writer.execute("PRAGMA busy_timeout=100")
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+            return first
+        with patch.object(server.assistant_service, "_completion", side_effect=complete) as infer:
+            empty = self.call("report.get", month)
+            self.assertEqual((empty["markdown"], empty["generated_at"], empty["can_generate"]), ("", None, True))
+            infer.assert_not_called()
+            generated = self.call("report.generate", month)
+            self.assertEqual(generated["markdown"], first)
+            self.assertTrue(generated["generated_at"])
+            same_month = dict(month, day="2026-04-30")
+            self.assertEqual(self.call("report.get", same_month)["markdown"], first)
+            self.call("entry.save", {"task_id":task, "day":"2026-04-07", "title":"第二轮回归通过",
+                                     "detail":"新增的兼容性用例通过。"})
+            self.assertEqual(self.call("report.get", month)["markdown"], first)
+            self.assertEqual(self.call("report.get", {"period":"year", "day":month["day"]})["markdown"], "")
+            archive = self.call("report.archive", month)
+            self.assertEqual(archive["markdown"], first)
+            self.assertEqual(infer.call_count, 1)
+        with patch.object(server.assistant_service, "_completion", side_effect=ValueError("模型超时")):
+            self.assertEqual(http("POST", "/api/report.generate", month)[0], 400)
+        with patch.object(server.assistant_service, "_completion", return_value="   "):
+            self.assertEqual(http("POST", "/api/report.generate", month)[0], 400)
+        with patch.object(server.assistant_service.request, "build_opener") as transport:
+            for reason in ("length", "content_filter"):
+                clipped = {"choices":[{"finish_reason":reason, "message":{"content":"## 未完整返回的初稿"}}]}
+                transport.return_value.open.return_value = io.BytesIO(json.dumps(clipped).encode())
+                code, error = http("POST", "/api/report.generate", month)
+                self.assertEqual(code, 400)
+                self.assertIn("完整", error["error"])
+        previous = self.call("report.get", month)
+        self.assertEqual((previous["markdown"], previous["generated_at"]), (first, generated["generated_at"]))
+        with patch.object(server.assistant_service, "_completion", return_value=second) as infer:
+            self.assertEqual(self.call("report.generate", same_month)["markdown"], second)
+            self.assertIn("第二轮回归通过", infer.call_args.args[2][-1]["content"])
+        self.assertEqual(self.call("report.get", month)["markdown"], second)
+        self.assertEqual(self.call("report.snapshot", {"id":archive["id"]})["markdown"], first)
+
+    def test_ai_month_and_year_use_only_their_confirmed_work_through_today(self):
+        today = date(2026, 4, 7)
+        self.enterContext(patch.object(server.domain, "_today", return_value=today))
+        self.add_model()
+        task = self.call("task.save", {"title":"平台迁移"})["id"]
+        prior_year, prior_month, current, future = "旧版本立项", "完成第一批迁移", "完成双写验证", "全量切换完成"
+        for day, title in (("2025-12-30", prior_year), ("2026-02-10", prior_month),
+                           ("2026-04-07", current), ("2026-04-20", future)):
+            self.call("entry.save", {"task_id":task, "day":day, "title":title})
+        for period, expected in (("month", [current]), ("year", [current, prior_month])):
+            args = {"period":period, "day":today.isoformat()}
+            with self.subTest(period=period), patch.object(server.assistant_service, "_completion",
+                                                          return_value="## 阶段成果\n迁移验证完成。") as infer:
+                self.call("report.generate", args)
+                source = infer.call_args.args[2][-1]["content"]
+                for title in (current, prior_month, prior_year, future):
+                    self.assertEqual(title in source, title in expected)
+                self.assertNotIn(task, source)
+
+    def test_slower_generation_keeps_the_newer_successful_report(self):
+        args = {"period":"year", "day":"2026-04-07"}
+        self.enterContext(patch.object(server.domain, "_today", return_value=date.fromisoformat(args["day"])))
+        self.add_model()
+        task = self.call("task.save", {"title":"上线验收"})["id"]
+        self.call("entry.save", {"task_id":task, "day":args["day"], "title":"完成首轮验收"})
+        newer = "## 交付成果\n已通过两轮验收。"
+        def finish_out_of_order(*model_args, **kwargs):
+            self.call("entry.save", {"task_id":task, "day":args["day"], "title":"完成第二轮验收"})
+            with patch.object(server.assistant_service, "_completion", return_value=newer):
+                self.assertEqual(self.call("report.generate", args)["markdown"], newer)
+            return "## 交付成果\n已通过第一轮验收。"
+        with patch.object(server.assistant_service, "_completion", side_effect=finish_out_of_order):
+            self.assertEqual(self.call("report.generate", args)["markdown"], newer)
+        self.assertEqual(self.call("report.get", args)["markdown"], newer)
+
+    def test_large_annual_report_includes_early_and_late_milestones_before_synthesis(self):
+        args = {"period":"year", "day":"2026-12-31"}
+        self.enterContext(patch.object(server.domain, "_today", return_value=date.fromisoformat(args["day"])))
+        self.add_model()
+        task = self.call("task.save", {"title":"发布流水线改造"})["id"]
+        milestones = ["双签名上线", "恢复演练验收", "制品迁移完成", "多平台发布验证"]
+        for quarter, title in enumerate(milestones):
+            self.call("entry.save", {"task_id":task, "day":f"2026-{1 + quarter * 3:02d}-25",
+                                     "title":title, "detail":"该项工作通过验收。" * 45, "is_key":True})
+        seen = []
+        final = "## 年度交付\n发布流水线从签名验证扩展到多平台交付。"
+        def synthesize(profile, system, messages, **kwargs):
+            material = messages[-1]["content"]
+            titles = [title for title in milestones if title in material]
+            if all(title + "已核实" in material for title in milestones):
+                return final
+            seen.extend(titles)
+            return "；".join(title + "已核实" for title in titles) or "已归纳本期计划。"
+        with patch.object(server.assistant_service, "REPORT_BATCH_CHARS", 700), \
+             patch.object(server.assistant_service, "_completion", side_effect=synthesize):
+            result = self.call("report.generate", args)
+        self.assertCountEqual(seen, milestones)
+        self.assertEqual(result["markdown"], final)
+        self.assertEqual(self.call("report.get", args)["markdown"], final)
+
+    def test_report_generation_requires_model_period_and_evidence(self):
+        day = "2026-04-07"
+        self.enterContext(patch.object(server.domain, "_today", return_value=date.fromisoformat(day)))
+        month = {"period":"month", "day":day}
+        task = self.call("task.save", {"title":"验收接口"})["id"]
+        self.call("entry.save", {"task_id":task, "day":day, "title":"接口联调通过"})
+        with patch.object(server.assistant_service, "_completion") as infer:
+            code, error = http("POST", "/api/report.generate", month)
+            self.assertEqual(code, 400)
+            self.assertIn("模型", error["error"])
+            self.add_model()
+            for args in (dict(month, day="2025-09-07"), dict(month, day="2027-01-01")):
+                self.assertFalse(self.call("report.get", args)["can_generate"])
+                self.assertEqual(http("POST", "/api/report.generate", args)[0], 400)
+            for period in ("day", "week"):
+                self.assertEqual(http("POST", "/api/report.generate", dict(month, period=period))[0], 400)
+            week = self.call("report.get", dict(month, period="week"))
+            self.assertEqual([entry["title"] for entry in week["entries"]], ["接口联调通过"])
+            infer.assert_not_called()
+
+        with patch.object(server.domain, "_today", return_value=date(2026, 5, 14)):
+            self.call("task.status", {"id":task, "status":"paused"})
+            may = dict(month, day="2026-05-14")
+            report = self.call("report.get", may)
+            self.assertEqual(report["entries"], [])
+            self.assertTrue(report["can_generate"])
+            with patch.object(server.assistant_service, "_completion", return_value="验收接口已挂起。") as infer:
+                self.call("report.generate", may)
+                self.assertIn("挂起", infer.call_args.args[2][-1]["content"])
 
     def test_entry_save_changes_match_state_for_retries_edits_and_recurring_previews(self):
         today = "2026-12-03"
@@ -580,6 +727,7 @@ class HttpIntegrationTests(unittest.TestCase):
 
     def test_message_and_report_use_selected_profile(self):
         day = "2026-11-30"
+        self.enterContext(patch.object(server.domain, "_today", return_value=date.fromisoformat(day)))
         first, second = self.add_model("first"), self.add_model("second")
         self.assertEqual(self.call("model.list", {})["chat_profile"], first)
         task = self.call("task.save", {"title":"联调"})["id"]
@@ -594,8 +742,8 @@ class HttpIntegrationTests(unittest.TestCase):
             infer.reset_mock()
             self.assertEqual(http("POST", "/api/assistant.chat", {**message, "profile_id":""})[0], 400)
             infer.assert_not_called()
-            for action, payload in [("assistant.chat", {"message":"生成日报","day":day}),
-                                    ("assistant.report", {"day":day})]:
+            for action, payload in [("assistant.chat", {"message":"生成月报","day":day}),
+                                    ("assistant.report", {"period":"month","day":day})]:
                 infer.return_value = "报告正文"
                 self.call(action, {**payload, "profile_id":second})
                 self.assertEqual(infer.call_args.args[0]["id"], second)

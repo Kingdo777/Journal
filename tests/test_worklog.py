@@ -486,15 +486,19 @@ class WorklogTests(unittest.TestCase):
         self.command("entry.save", plan_id=plan, day="2027-01-01", title="支持双模型")
         for status in ("done", "active", "done"):
             self.command("task.status", id=child, status=status)
+        self.day = date(2027, 1, 1)
         month = reports.build(self.db, "month", "2026-12-31")
         self.assertEqual((month["stats"]["completed"],len(month["reopened"])), (1,1))
         self.assertEqual([e["title"] for e in month["entries"]], ["校验服务配置"])
         self.assertEqual(len(reports.build(self.db, "week", "2027-01-01")["entries"]), 2)
         self.assertEqual(len(reports.build(self.db, "year", "2027-01-01")["entries"]), 1)
-        request = dict(period="month", day="2026-12-31", request_id="send-once")
+        request = dict(period="month", day="2026-12-31", request_id="send-once",
+                       markdown="12 月的配置校验已完成。")
         sent = reports.dispatch(self.db, "report.archive", request)
         self.command("entry.save", id=original["id"], title="改后结果")
-        self.assertIn("改后结果", reports.build(self.db, "month", "2026-12-31")["markdown"])
+        revised = reports.build(self.db, "month", "2026-12-31")
+        self.assertEqual([entry["title"] for entry in revised["entries"]], ["改后结果"])
+        self.assertEqual(revised["markdown"], "")
         self.assertEqual(reports.dispatch(self.db, "report.archive", request), sent)
         self.assertNotIn("改后结果", sent["markdown"])
 

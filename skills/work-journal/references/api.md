@@ -41,9 +41,10 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 
 | HTTP 动作 | 请求字段 | 返回与用途 |
 | --- | --- | --- |
-| `report.get` | `period, day` | `period` 可取 `day, week, month, year`。返回起止日期、`through`、标题、`markdown`、`entries, plans, completions, reopened, upcoming, stats, archives` 等。报告页显示、复制和下载返回的正文。 |
-| `assistant.report` | 可选 `period`（默认 `day`）、`day, profile_id` | `period, day, text, markdown, mode`。使用当前模型润色，或通过 `profile_id` 指定本次使用的连接。已配置模型但本期没有可润色记录时，返回规则正文。尚无模型时，通过 `report.get` 读取只读报告。 |
-| `report.archive` | `period, day`，可选 `markdown, title, request_id` | 保存并返回快照 `id, period, start, end, title, markdown, created_at`。省略正文会生成规则报告。重试同一归档请求时沿用 `request_id`。 |
+| `report.get` | `period, day` | `period` 可取 `day, week, month, year`。返回起止日期、`through`、标题、`markdown`、`entries, plans, completions, reopened, upcoming, stats, archives` 等。月报、年报的 `markdown` 为已保存的 AI 正文，首次生成前为空字符串。`generated_at` 为 UTC 生成时间或 null，`can_generate` 指示本期是否有可用材料。旧客户端仍可按日读取。 |
+| `report.generate` | `period`（`month` 或 `year`）、`day`，可选 `profile_id` | 按工作日期所属月或年生成报告。默认使用工作助手选中的模型。成功返回 `period, day, start, end, title, markdown, generated_at` 并保存正文；重新生成调用同一接口。失败保留已保存的报告。 |
+| `assistant.report` | 可选 `period, day, profile_id` | 兼容已有客户端。对月报和年报显式请求生成，返回 `text, markdown, mode` 等字段。读取已生成的版本使用 `report.get`。 |
+| `report.archive` | `period, day`，可选 `markdown, title, request_id` | 保存并返回快照 `id, period, start, end, title, markdown, created_at`。省略正文时归档当前版本。月报、年报须先生成。重试同一归档请求时沿用 `request_id`。 |
 | `report.list` | `period, day` | `archives` 含该报告周期内的已保存版本。 |
 | `report.snapshot` | `id` | 该版本保存时的正文与日期范围。 |
 | `POST /api/upload?name=<编码后的文件名>` | 文件原始字节。可指定文件 MIME 类型。 | HTTP 201，返回 `id, name`。单个文件最大 32 MiB。把返回的对象放入任务或进展的 `attachments`，保存记录后即可按文件名下载。 |
@@ -100,7 +101,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | `model.list` | `{}` | 返回 JSON 对象。字段 `profiles` 列出各模型连接的公开信息，`chat_profile` 为当前连接 ID。尚无连接时返回 `{"profiles":[],"chat_profile":""}`。在助手对话中执行同名动作会得到可读的模型列表。 |
 | `model.save` | 新建用 `base_url, model`，可选 `name, provider, api_key`。编辑用 `id`。`clear_key:true` 表示移除密钥。 | `profile` 含公开字段。使用原服务地址且留空密钥，可沿用已保存的密钥。 |
 | `model.test` | 新连接同 `model.save`，或使用已有 `id` | 实际请求所选服务，返回 `ok, message`。 |
-| `model.default` | `profile_id` 为已保存的连接 ID。 | `ok, profile_id`。后续对话及助手报告润色默认采用该选择。 |
+| `model.default` | `profile_id` 为已保存的连接 ID。 | `ok, profile_id`。后续对话及月报、年报的生成默认采用该选择。 |
 | `model.prefs` | `preferences`，最长 3000 字符。空字符串恢复默认 | `ok`。只影响措辞。 |
 | `model.delete` | `id` | `ok`。删除当前连接后自动选用剩余连接。删去最后一个连接后，助手消息返回模型配置入口。 |
 | `model.trial` | `message`，可选模型配置与日期 | 使用指定连接或当前模型在固定样例上下文中生成预览。尚无连接时提示配置模型。 |

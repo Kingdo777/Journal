@@ -9,6 +9,7 @@ import domain
 
 
 PERIODS = {"day": "日报", "week": "周报", "month": "月报", "year": "年报"}
+AI_PERIODS = ("month", "year")
 STATES = {"active": "进行中", "paused": "挂起", "dropped": "放弃", "done": "完成"}
 
 
@@ -19,6 +20,11 @@ def init(db):
         created_at TEXT NOT NULL, request_id TEXT UNIQUE
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS report_archive_period ON report_archive(period,start_day,created_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS generated_reports (
+        period TEXT NOT NULL, start_day TEXT NOT NULL, markdown TEXT NOT NULL,
+        generated_at TEXT NOT NULL, requested_at TEXT NOT NULL,
+        PRIMARY KEY (period, start_day)
+    )""")
 
 
 def date_range(period, day):
@@ -83,30 +89,12 @@ def _status(plan):
     return STATES.get(plan["status"], plan["status"])
 
 
-def _representatives(group, annual):
-    unique = list({(e["task_id"], e["title"], e["detail"]): e for e in reversed(group)}.values())
-    unique.sort(key=lambda e: (e["day"], e["created_at"]), reverse=True)
-    if not annual or len(unique) <= 8:
-        return unique[:8], len(unique)
-    quarters = defaultdict(list)
-    for entry in unique:
-        quarters[(int(entry["day"][5:7]) - 1) // 3].append(entry)
-    chosen = []
-    for group_in_quarter in quarters.values():
-        chosen.extend(group_in_quarter[:2])
-    chosen_ids = {entry["id"] for entry in chosen}
-    chosen.extend(entry for entry in unique if entry["id"] not in chosen_ids)
-    return sorted(chosen[:8], key=lambda e:(e["day"],e["created_at"]), reverse=True), len(unique)
-
-
 def _compose(data):
     period, entries, plans = data["period"], data["entries"], data["plans"]
     lines = ["# " + data["title"], ""]
     by_plan = defaultdict(list)
-    by_project = defaultdict(list)
     for entry in entries:
         by_plan[entry["plan_id"]].append(entry)
-        by_project[entry["root_id"]].append(entry)
 
     if period == "day":
         due_today = [plan for plan in plans if data["day"] == plan.get("due")]
@@ -136,19 +124,6 @@ def _compose(data):
                 lines.append("- 本周暂无已确认进展。")
             for entry in by_plan[plan["id"]]:
                 lines.extend(_entry_lines(entry, include_date=True))
-    else:
-        label = "本月" if period == "month" else "本年"
-        lines.extend(["## " + label + "成果", f"记录了 {len(entries)} 条进展，覆盖 {len(by_project)} 个主任务。"])
-        if not entries:
-            lines.append("本期暂无已确认进展。")
-        for group in by_project.values():
-            lines.extend(["", f"### {group[0]['root_title']}"])
-            highlights, total = _representatives(group, period == "year")
-            for entry in highlights:
-                lines.extend(_entry_lines(entry, include_date=True, detail=False))
-            if total > len(highlights):
-                lines.append(f"- 另有 {total-len(highlights)} 项进展，可在本报告的关联记录中查看。")
-
     if data["completions"]:
         lines.extend(["", "## 任务交付"])
         for task in data["completions"]:
@@ -158,7 +133,7 @@ def _compose(data):
         for task in data["reopened"]:
             lines.append(f"- {task['day']} · {task['task_path']}（{STATES.get(task['before'],task['before'])} → 进行中）")
 
-    if period != "day":
+    if period == "week":
         if data["occurrences"]:
             counts = data["occurrences"]
             lines.extend(["", "## 周期执行", f"本期共安排 {counts['total']} 次周期执行。"])
@@ -166,9 +141,9 @@ def _compose(data):
             lines.extend(["", "## 常设工作"])
             for name, count in data["ongoing"]:
                 lines.append(f"- {name} · {count} 条处理记录")
-        follow_up = data["open_plans"] if period != "week" else [p for p in data["open_plans"] if p["status"] == "paused"]
+        follow_up = [p for p in data["open_plans"] if p["status"] == "paused"]
         if follow_up:
-            lines.extend(["", "## " + ("挂起待跟进" if period == "week" else "待跟进事项")])
+            lines.extend(["", "## 挂起待跟进"])
             for plan in follow_up:
                 due = f"，到期 {plan['due']}" if plan.get("due") else ""
                 lines.append(f"- {plan['task_path']}（{_status(plan)}{due}）")
@@ -199,6 +174,9 @@ def build(db, period, day):
 def _build(db, period, day):
     start, end = date_range(period, day)
     first, last = start.isoformat(), end.isoformat()
+    today = domain._today()
+    # Forecasts and future-dated progress are not delivered work.
+    cutoff = min(today, end).isoformat() if period in AI_PERIODS else last
     data = domain.state(db, str(day))
     tasks = {task["id"]: task for task in data["tasks"]}
     all_plans = {plan["id"]: plan for plan in data["plans"]}
@@ -207,7 +185,7 @@ def _build(db, period, day):
     # A report for a past period uses the task's status at the end of that period.
     cutoff_status = {}
     for event in sorted(data["events"], key=lambda e: (e["created_at"], e["id"]), reverse=True):
-        if event["day"] > last and event["before"]:
+        if event["day"] > cutoff and event["before"]:
             cutoff_status[event["task_id"]] = event["before"]
 
     def describe_plan(plan):
@@ -218,7 +196,7 @@ def _build(db, period, day):
 
     entries = []
     for entry in data["entries"]:
-        if not first <= entry["day"] <= last:
+        if not first <= entry["day"] <= cutoff:
             continue
         plan = all_plans[entry["plan_id"]]
         task = describe_plan(plan)
@@ -232,12 +210,14 @@ def _build(db, period, day):
     )
     last_by_task = {plan["task_id"]: plan for plan in plans}
 
-    events = sorted((e for e in data["events"] if first <= e["day"] <= last),
+    events = sorted((e for e in data["events"] if first <= e["day"] <= cutoff),
                     key=lambda e: (e["day"], e["created_at"], e["id"]), reverse=True)
-    completions, reopened = {}, []
+    completions, reopened, status_changes = {}, [], []
     for event in events:
         tid = event["task_id"]
         named = {**event, "task_path": " / ".join(tasks[i]["title"] for i in paths[tid])}
+        if event["before"] and event["before"] != event["after"]:
+            status_changes.append(named)
         if event["after"] == "done" and tasks[tid]["kind"] in ("short", "long"):
             completions.setdefault(tid, named)
         if event["before"] in ("dropped", "done", "paused") and event["after"] == "active":
@@ -250,8 +230,8 @@ def _build(db, period, day):
     for tid, task in tasks.items():
         if task["kind"] not in ("short","long") or earliest.get(tid, task["status"]) != "done":
             continue
-        created = dt.datetime.fromisoformat(task["created_at"]).astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
-        if first <= created <= last:
+        created = domain._utc_timestamp(task["created_at"]).astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+        if first <= created <= cutoff:
             completions.setdefault(tid, {"task_id":tid, "day":created,
                                           "task_path":" / ".join(tasks[i]["title"] for i in paths[tid])})
 
@@ -284,20 +264,39 @@ def _build(db, period, day):
     upcoming = list(upcoming_by_task.values())
     upcoming.sort(key=lambda p: (p["week"], p["title"]))
     root_ids = {entry["root_id"] for entry in entries}
-    today = domain._today()
     report = {"period": period, "day": str(day), "start": first, "end": last,
               "through": today.isoformat() if start <= today < end else None,
               "title": _range_title(period, start, end), "entries": entries, "plans": plans,
               "tasks": [tasks[i] for i in sorted(root_ids)], "completions": list(completions.values()),
-              "reopened": reopened, "upcoming": upcoming, "occurrences": counts,
+              "reopened": reopened, "status_changes": status_changes, "upcoming": upcoming, "occurrences": counts,
               "ongoing": [(tasks[k]["title"], v) for k, v in ongoing.items()],
               "open_plans": [p for tid,p in last_by_task.items() if p["status"] in ("active","paused")
                              and tid not in upcoming_by_task],
               "stats": {"entries": len(entries), "tasks": len(root_ids),
                         "completed": len(completions), "attachments": sum(len(e["attachments"]) for e in entries)},
               "archives": _archive_list(db, period, start)}
-    report["markdown"] = _compose(report)
+    if period in AI_PERIODS:
+        saved = db.execute("SELECT markdown,generated_at FROM generated_reports WHERE period=? AND start_day=?",
+                           (period, first)).fetchone()
+        report.update(markdown=saved["markdown"] if saved else "", generated_at=saved["generated_at"] if saved else None,
+                      can_generate=start <= today and bool(entries or completions or status_changes or
+                                                            any(p["week"] <= cutoff for p in plans)))
+    else:
+        report["markdown"] = _compose(report)
     return report
+
+
+def save_generated(db, report, markdown, requested_at):
+    """A slower request cannot replace a newer successful generation for this period."""
+    generated_at = domain._now()
+    db.execute("""INSERT INTO generated_reports(period,start_day,markdown,generated_at,requested_at)
+                  VALUES (?,?,?,?,?) ON CONFLICT(period,start_day) DO UPDATE SET
+                  markdown=excluded.markdown, generated_at=excluded.generated_at, requested_at=excluded.requested_at
+                  WHERE excluded.requested_at > generated_reports.requested_at""",
+               (report["period"], report["start"], markdown, generated_at, requested_at))
+    current = db.execute("SELECT markdown,generated_at FROM generated_reports WHERE period=? AND start_day=?",
+                         (report["period"], report["start"])).fetchone()
+    return {**{key: report[key] for key in ("period","day","start","end","title")}, **dict(current)}
 
 
 def dispatch(db, action, payload):

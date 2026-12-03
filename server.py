@@ -107,6 +107,8 @@ def dispatch(db, action, data):
             if action == "entry.save" and data.get("include_changes") is True:
                 result.update(domain.entry_changes(db, result["id"], data.get("view_day")))
             return result
+    if action == "report.generate":
+        return assistant_service.dispatch(db, action, data)
     if group == "report":
         return reports.dispatch(db, action, data)
     if group in {"assistant", "model"}:

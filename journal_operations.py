@@ -322,6 +322,8 @@ def _read(db, action, p):
                 lines.append(f"• {row['title']}（{_date_label(saved)} {saved:%H:%M} 归档）")
                 refs.append({"type": "report", "id": row["id"], "title": row["title"]})
             return {"reply": "\n".join(lines) or "这段时间还没有归档报告。", "references": refs}
+        if action == "report.get" and not report["markdown"]:
+            return {"reply": "这期" + PERIOD[report["period"]] + "还没有生成，可以在「工作报告」中生成。"}
         return {"reply":report["markdown"]}
     if action == "model.list":
         rows = db.execute("SELECT id,name,model FROM llm_profiles ORDER BY name,id").fetchall()

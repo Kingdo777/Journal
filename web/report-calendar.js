@@ -1,7 +1,7 @@
 import {MIN_YEAR, MAX_YEAR, inRange} from './date-range.js';
 
-const periods = {day: '日报', week: '周报', month: '月报', year: '年报'};
-const resetLabels = {day: '今天', week: '本周', month: '本月', year: '今年'};
+const periods = {week: '周报', month: '月报', year: '年报'};
+const resetLabels = {week: '本周', month: '本月', year: '今年'};
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 let pendingFocus;
 
@@ -52,12 +52,12 @@ function browseDate(date, period, step) {
 function mobileLabel(report) {
     if (report.period === 'year') return report.day.slice(0, 4) + '年';
     if (report.period === 'month') return report.day.slice(0, 4) + '年' + Number(report.day.slice(5, 7)) + '月';
-    return report.period === 'week' ? report.start + ' 至 ' + report.end : report.day;
+    return report.start + ' 至 ' + report.end;
 }
 
 function panel(ctx, report, view, workDates) {
     const period = report.period, year = view.getUTCFullYear(), month = view.getUTCMonth();
-    const monthGrid = period === 'day' || period === 'week';
+    const monthGrid = period === 'week';
     const title = monthGrid ? year + '年' + (month + 1) + '月' :
         period === 'month' ? year + '年' : MIN_YEAR + ' — ' + MAX_YEAR;
     function browseButton(step, label) {
@@ -163,7 +163,7 @@ export function bindReportCalendar(root, ctx, report) {
     cal.addEventListener('keydown', event => {
         const cell = event.target.closest('[data-rc-cell]');
         if (!cell || event.altKey || event.ctrlKey || event.metaKey) return;
-        const monthGrid = period === 'day' || period === 'week';
+        const monthGrid = period === 'week';
         const columns = monthGrid ? 7 : 3;
         const steps = {ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns};
         if (!Object.hasOwn(steps, event.key)) return;

@@ -1,7 +1,7 @@
 .rc-calendar{min-width:0;padding:14px;background:var(--surface,#fff);border:1px solid var(--line,#dce5df);border-radius:10px;align-self:start;font-variant-numeric:tabular-nums}
 .rc-calendar button{font:inherit;cursor:pointer;border:0;background:none;color:inherit}
 .rc-calendar button:focus-visible{outline:2px solid #13775c;outline-offset:-2px;position:relative;z-index:1}
-.rc-modes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:3px;border:1px solid #e2e9e4;background:#f1f5f2;border-radius:7px}
+.rc-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;padding:3px;border:1px solid #e2e9e4;background:#f1f5f2;border-radius:7px}
 .rc-modes button{height:31px;border-radius:5px;font-size:13px;color:#52675e}
 .rc-modes button[aria-pressed=true]{background:#145e4e;color:#fff;font-weight:650}
 .rc-browse{display:grid;grid-template-columns:32px 1fr 32px;align-items:center;gap:4px;margin:15px 0 9px}

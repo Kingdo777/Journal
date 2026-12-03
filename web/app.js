@@ -16,9 +16,9 @@ const paths = {
   coffee:'<path d="M4 10h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM16 11h2a3 3 0 0 1 0 6h-2M7 3v3m4-4v4M3 22h15"/>',
   back:'<path d="m14 6-6 6 6 6"/>',next:'<path d="m10 6 6 6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>'
 };
-const labels={assistant:'工作助手',home:'本周总览',tasks:'任务库',plan:'周计划',reports:'工作报告',day:'日报',week:'周报',month:'月报',year:'年报',settings:'设置'};
+const labels={assistant:'工作助手',home:'本周总览',tasks:'任务库',plan:'周计划',reports:'工作报告',week:'周报',month:'月报',year:'年报',settings:'设置'};
 const statusLabel={active:'进行中',paused:'挂起',dropped:'放弃',done:'完成'};
-const periods=['day','week','month','year'];
+const periods=['week','month','year'];
 const view=document.querySelector('#view');
 const icon=id=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">'+(paths[id]||'')+'</svg>';
 const dayLabel=d=>d.slice(5).replace('-','.');
@@ -28,7 +28,7 @@ function planDeadline(plan,today){
   if(!plan.due)return '<span class="plan-deadline" title="未设置截止日期">—</span>';
   const date='<time datetime="'+esc(plan.due)+'" title="'+esc(plan.due)+'">'+esc(dayLabel(plan.due))+'</time>';
   let countdown='';
-  if(plan.status!=='done'&&plan.status!=='dropped'){
+  if(today && plan.status!=='done' && plan.status!=='dropped'){
     // Both ISO dates represent calendar days; UTC midnight avoids daylight-saving offsets.
     const days=(Date.parse(plan.due)-Date.parse(today))/86400000;
     const urgency=days<0?'overdue':days===0?'today':days<=3?'soon':'upcoming';
@@ -40,10 +40,12 @@ function planDeadline(plan,today){
 let seq=0, toastTimeout, homeRollover;
 function nav(page,opts={}){
   if(page==='task')page='tasks';
+  if(page==='day')page='week';
   if(periods.includes(page)){
     opts={period:page,...opts};
     page='reports';
   }
+  if(page==='reports'&&!periods.includes(opts.period))opts={...opts,period:'week'};
   const params=new URLSearchParams(Object.entries(opts).filter(([,v])=>v!==null&&v!==undefined&&v!==''));
   return '#'+page+(params.size?'?'+params.toString():'');
 }
@@ -57,10 +59,11 @@ function route(){
     else params.delete(key);
   }
   if(page==='task')page='tasks';
+  if(page==='day')page='week';
   const canonical=nav(page,Object.fromEntries(params));
   if(page && location.hash!==canonical)history.replaceState(history.state,'',canonical);
   if(page==='reports'){
-    page=periods.includes(params.get('period'))?params.get('period'):'day';
+    page=periods.includes(params.get('period'))?params.get('period'):'week';
   }
   return {page:Object.hasOwn(labels,page)?page:'home',id:params.get('id'),day:params.get('day'),focus:params.get('focus'),
     taskFilters:Object.fromEntries(['q','kind','status','year','month','week'].map(key=>[key,params.get(key)||''])),
@@ -137,7 +140,7 @@ function top(page,day){
   document.title=labels[page]+' · 工作手记';
   document.getElementById('crumb-current').textContent=labels[section];
   document.querySelectorAll('.nav-item').forEach(a=>{
-    if(a.dataset.page==='reports'&&section==='reports')a.href=nav(page,{day});
+    if(a.dataset.page==='reports')a.href=section==='reports'?nav(page,{day}):nav('reports');
     if(a.dataset.page===section)a.setAttribute('aria-current','page');
     else a.removeAttribute('aria-current');
   });
@@ -154,11 +157,24 @@ function groupEntries(entries,field){
   }
   return groups;
 }
+function tasksAtWeekEnd(tasks,events,end){
+  const statuses=new Map(),completed=new Map();
+  // Events arrive newest first. Rewind later changes to recover each status at the cutoff.
+  for(const event of events){
+    if(event.day>end && event.before)statuses.set(event.task_id,event.before);
+    if(event.day<=end && event.after==='done' && !completed.has(event.task_id)){
+      completed.set(event.task_id,event.created_at);
+    }
+  }
+  return tasks.map(task=>({...task,status:statuses.get(task.id)??task.status,completed_at:completed.get(task.id)}));
+}
 function overviewWeek(ctx){
   const {plans,entries}=ctx.state;const monday=week(ctx.day),sunday=shift(monday,6);
   const start=clampDay(monday), end=clampDay(sunday);
   const weekly=plans.filter(p=>p.week===monday);
-  const tree=weeklyTaskTree(ctx.state.tasks,weekly);
+  const historical=ctx.page==='week' && end<ctx.today;
+  const tasks=historical?tasksAtWeekEnd(ctx.state.tasks,ctx.state.events,end):ctx.state.tasks;
+  const tree=weeklyTaskTree(tasks,weekly);
   const planNumbers=new Map();
   function numberPlans(branches){
     for(const {plan,children} of branches){
@@ -169,7 +185,7 @@ function overviewWeek(ctx){
   numberPlans(tree);
   const work=entries.filter(e=>e.day>=start&&e.day<=end).sort((a,b)=>
     b.day.localeCompare(a.day)||b.created_at.localeCompare(a.created_at));
-  return {monday,start,end,weekly,tree,planNumbers,
+  return {monday,start,end,weekly,tree,planNumbers,countdownDay:historical?null:ctx.today,
     byPlan:groupEntries(work,'plan_id'),byDay:groupEntries(work,'day'),
     marks:new Map((ctx.state.day_marks||[]).map(m=>[m.day,m.kind]))};
 }
@@ -206,8 +222,9 @@ function dayProgressTree(ctx,overview,day,items){
     const heading=plan?'<a href="'+hrefTask(task.id,day)+'">'+title+'</a>':title;
     if(!progress)return '<h4 class="day-task-parent">'+heading+'</h4>';
     const entries=progress.map(entry=>{
-      const url=task?hrefTask(task.id,day,entry.id):nav('day',{day});
       const title=linkifyText(entry.title);
+      if(!task)return title+keyTag(entry)+attachmentLinks(ctx,entry);
+      const url=hrefTask(task.id,day,entry.id);
       const heading=title===esc(entry.title)?'<a href="'+url+'">'+title+'</a>':
         title+' <a class="entry-permalink" href="'+url+'" aria-label="查看这条进展" title="查看这条进展">'+icon('next')+'</a>';
       return heading+keyTag(entry)+attachmentLinks(ctx,entry);
@@ -241,9 +258,8 @@ function weekDayCard(ctx,overview,day){
     '<span class="week-day-badge">'+(today?'今天':future?'未到':'已过')+'</span></header>'+
     '<div class="week-day-content">'+(note?'<p class="week-day-note">'+note+'</p>':'')+groups+emptyText+'</div></article>';
 }
-function home(ctx,overview){
-  const {monday,start,end,weekly,byPlan,planNumbers}=overview;
-  const ranges='<div class="range-control"><button type="button" data-week="-1" aria-label="上一周"'+(start===MIN_DAY?' disabled':'')+'>'+icon('back')+'</button><button type="button" data-week="0">本周</button><button type="button" data-week="1" aria-label="下一周"'+(end===MAX_DAY?' disabled':'')+'>'+icon('next')+'</button></div>';
+function weekOverview(ctx,overview,allowAddTask=false){
+  const {monday,weekly,byPlan,planNumbers}=overview;
   const list=renderTaskTree(overview.tree,({task,plan:p,children})=>{
     if(!p)return '<div class="goal-parent"><strong>'+icon('folder')+esc(task.title)+'</strong>'+taskTimes(task)+'</div>';
     const rows=(byPlan.get(p.id)||[]).map(entry=>{
@@ -256,8 +272,8 @@ function home(ctx,overview){
     }).join('');
     const title='<a href="'+hrefTask(p.task_id,ctx.day)+'" title="查看任务时间线">'+planHeading(p,planNumbers)+'</a>';
     return '<details class="goal-card"><summary class="goal-summary"><strong>'+(children.length?icon('folder'):'')+title+'</strong>'+taskTimes(task)+
-      planDeadline(p,ctx.today)+'<span class="status-tag '+esc(p.status)+'">'+
-      esc(statusLabel[p.status])+'</span>'+icon('down')+'</summary><div class="goal-body">'+
+      planDeadline(p,overview.countdownDay)+'<span class="status-tag '+esc(task.status)+'">'+
+      esc(statusLabel[task.status])+'</span>'+icon('down')+'</summary><div class="goal-body">'+
       (rows?'<ul>'+rows+'</ul>':'本周暂无已确认进展。')+'</div></details>';
   });
   const weekDates=Array.from({length:7},(_,offset)=>shift(monday,offset)).filter(inRange);
@@ -267,12 +283,17 @@ function home(ctx,overview){
     weekDates.unshift(ctx.today);
   }
   const days=weekDates.map(day=>weekDayCard(ctx,overview,day)).join('');
-  const endYear=start.slice(0,4)===end.slice(0,4)?'':end.slice(0,4)+' 年 ';
-  return '<div class="home-head"><div><h1>本周总览</h1><p class="home-range">'+start.slice(0,4)+' 年 · '+dateLabel(start)+' — '+endYear+dateLabel(end)+'</p></div>'+ranges+'</div>'+
-    '<div class="home-grid"><section class="home-card"><div class="home-card-head"><h2>本周计划</h2><button type="button" class="btn primary" id="home-add-task" aria-haspopup="dialog">添加任务</button></div>'+
+  const addTask=allowAddTask?'<button type="button" class="btn primary" id="home-add-task" aria-haspopup="dialog">添加任务</button>':'';
+  return '<div class="home-grid"><section class="home-card"><div class="home-card-head"><h2>本周计划</h2>'+addTask+'</div>'+
     (weekly.length?'<div class="goal-head"><span>任务截止日</span><span>状态</span></div>'+list:empty('本周尚未安排任务。'))+'</section>'+
-    '<section class="home-card week-journal"><div class="home-card-head"><h2>每日进展</h2><a href="'+nav('day',{day:ctx.day})+'">查看日报</a></div>'+
+    '<section class="home-card week-journal"><div class="home-card-head"><h2>每日进展</h2></div>'+
     '<div class="week-days">'+days+'</div></section></div>';
+}
+function home(ctx,overview){
+  const {start,end}=overview;
+  const ranges='<div class="range-control"><button type="button" data-week="-1" aria-label="上一周"'+(start===MIN_DAY?' disabled':'')+'>'+icon('back')+'</button><button type="button" data-week="0">本周</button><button type="button" data-week="1" aria-label="下一周"'+(end===MAX_DAY?' disabled':'')+'>'+icon('next')+'</button></div>';
+  const endYear=start.slice(0,4)===end.slice(0,4)?'':end.slice(0,4)+' 年 ';
+  return '<div class="home-head"><div><h1>本周总览</h1><p class="home-range">'+start.slice(0,4)+' 年 · '+dateLabel(start)+' — '+endYear+dateLabel(end)+'</p></div>'+ranges+'</div>'+weekOverview(ctx,overview,true);
 }
 function bindHome(ctx,overview){
   view.querySelector('#home-add-task').onclick=()=>openPlan(ctx);
@@ -299,6 +320,7 @@ async function refresh(){
     ctx.openEntry=(entry=null,task=null,initial={})=>openEntry(ctx,entry,task,initial);
     ctx.openAssistant=(opts={})=>openAssistant(ctx,opts);
     const overview=r.page==='home'?overviewWeek(ctx):null;
+    if(r.page==='week')ctx.weekOverview=()=>weekOverview(ctx,overviewWeek(ctx));
     const renderer={assistant:renderAssistant,tasks:renderTasks,plan:renderPlan,settings:renderSettings}[r.page]||renderReport;
     const html=overview?home(ctx,overview):await renderer(ctx);if(mySeq!==seq)return;
     view.innerHTML=html;
@@ -306,8 +328,8 @@ async function refresh(){
     if(['tasks','plan'].includes(r.page))bindTasks(ctx);
     if(periods.includes(r.page))await bindReport(ctx);
     if(r.page==='settings')await bindSettings(ctx);
-    if(overview){
-      bindHome(ctx,overview);
+    if(overview)bindHome(ctx,overview);
+    if(overview||r.page==='week'){
       // Move the today marker (and the default week) at midnight in Shanghai.
       const dayMs=24*60*60*1000;
       const elapsed=(Date.now()+8*60*60*1000)%dayMs;

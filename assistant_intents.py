@@ -6,9 +6,9 @@ from datetime import date, timedelta
 from journal_operations import task_label
 
 SCOPE_REPLY = "我可以帮你管理工作手记中的任务、周计划、进展、报告和设置。请告诉我要处理哪项工作。"
-PAGES = {"本周总览": "home", "任务库": "tasks", "周计划": "plan", "工作报告": "reports", "日报": "day",
+PAGES = {"本周总览": "home", "任务库": "tasks", "周计划": "plan", "工作报告": "reports",
          "周报": "week", "月报": "month", "年报": "year", "设置": "settings"}
-HELP = "可以告诉我刚完成了什么，也可以直接说“新建任务：核对月报”“查看本周计划”或“生成周报”。任务和记录的修改会先列出，确认后保存。"
+HELP = "可以告诉我刚完成了什么，也可以直接说“查看本周计划”“打开周报”或“生成上个月的月报”。任务和记录的修改会先列出，确认后保存。"
 WORK_STATEMENT = re.compile(r"^(?:(?:今天|今日|昨天|昨日|我|我们|刚刚|刚|已经|已)\s*)*(?:完成了?|做完了?|搞定了?|结束了?|交付了?)\s*(?:一[个项份次]\s*)?(?:任务\s*[：:]\s*)?(.+?)[。！!；;]*$")
 TASK_FINISHED = re.compile(r"^(?:(?:今天|今日|昨天|昨日|我|我们|已经|已)\s*)*(?:把|将)?(.+?)(?:这[个项]|的)?任务(?:已经|已)?(?:完成|做完|搞定)了?[。！!]*$")
 UNSPECIFIED = {"任务", "一个任务", "一项任务", "工作", "事情", "这项", "这个", "它", "了", "一个", "一项"}
@@ -196,6 +196,8 @@ def local_intent(message, ctx):
     for name,page in PAGES.items():
         if re.fullmatch(r"(?:请|帮我)?(?:打开|进入|前往|跳转到)"+name, message):
             return {"intent":"navigate","page":page}
+    if re.fullmatch(r"(?:请|帮我)?(?:打开|进入|前往|跳转到)日报", message):
+        return {"intent":"navigate","page":"week"}
     if re.search(r"(?:设置|配置|测试|修改|删除|新增).{0,6}(?:模型连接|API\s*Key|模型密钥|模型端点)",message,re.I):
         return {"intent":"navigate","page":"settings"}
     if re.fullmatch(r"(?:请|帮我)?(?:查看|列出|看看|查询)?(?:当前|现有|所有|全部|我的)?任务(?:列表|清单|库|有哪些)?[？?]?", message):
@@ -206,7 +208,7 @@ def local_intent(message, ctx):
         return operation("model.list")
     if CURRENT_WEEK_PLANS.fullmatch(message):
         return operation("plan.list", week=ctx["day"], **({"task_id":ctx["task_id"]} if ctx["task_id"] else {}))
-    archive = re.fullmatch(r"(?:请|帮我)?(?:归档|保存快照)[：:\s]*(?:本周|今天|本月|今年)?(日报|周报|月报|年报)", message)
+    archive = re.fullmatch(r"(?:请|帮我)?(?:归档|保存快照)[：:\s]*(?:本周|本月|今年)?(周报|月报|年报)", message)
     if archive:
         return operation("report.archive", period=PAGES[archive[1]], day=ctx["day"])
     deadline = re.fullmatch(r"(?:请|帮我)?(?:把|将)?(.+?)(?:的)?截止(?:日期|日|时间)(?:改到|改为|设为|调整到)\s*(\d{4}-\d{2}-\d{2}|(?:本|这|下)?周[一二三四五六日天])[。]?",message)
@@ -240,7 +242,7 @@ def usage_help(message):
     if "附件" in message or "上传" in message:
         return "点击工作助手输入框左下角的「＋」添加附件，也可以直接粘贴文件或图片。发送后即可归档。"
     if any(word in message for word in ("导出","复制","下载")):
-        return "打开「工作报告」，在日历中选择报告周期，再到「报告正文」选择「复制正文」或「导出 Markdown」。"
+        return "打开「工作报告」，在日历里选一个月或一年。生成报告后，在「报告正文」里可以复制或导出 Markdown。"
     if "模型" in message:
         return "在工作助手输入框下方选择模型，下一条消息就会使用新选择。需要添加或测试模型连接时，打开「设置」。"
     if "设置" in message:
