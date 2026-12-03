@@ -56,6 +56,7 @@ def _init_schema(db):
             start_day TEXT NOT NULL, end_day TEXT, anchor TEXT NOT NULL,
             repeat_days INTEGER NOT NULL)""",
         "CREATE INDEX IF NOT EXISTS idx_plans_task_week ON plans(task_id,week)",
+        "CREATE INDEX IF NOT EXISTS idx_recurrence_task_start ON recurrence_windows(task_id,start_day)",
         "CREATE INDEX IF NOT EXISTS idx_entries_plan_day ON entries(plan_id,day)",
         "CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id,day)",
     ]
@@ -261,6 +262,8 @@ def _save_task(db, data):
         new["detail"] = _text(data["detail"], "任务详情", required=False)
     if "attachments" in data:
         new["attachments"] = _attachments(db, data["attachments"])
+    if old and old["kind"] == "recurring" and old["auto_plan"] and old["status"] == "active":
+        _sync(db, task_id=task_id)
     _write(db, "tasks", new)
     return _task_saved(db, old, new)
 
@@ -329,7 +332,9 @@ def _scheduled_ranges(db, start, end, task_id=None):
     if task_id is not None:
         sql += " AND w.task_id=?"
         args.append(task_id)
-    for row in db.execute(sql, args):
+    # Full and task-scoped reads must consider historical schedule changes in
+    # the same order when several occurrences belong to one weekly membership.
+    for row in db.execute(sql + " ORDER BY w.id", args):
         anchor = _date(row["anchor"])
         first = max(_date(row["start_day"]), anchor, start)
         last = end.toordinal()
@@ -367,11 +372,20 @@ def _scheduled(db, start, end, task_id=None):
                        occurrence=occurrence, lineage=lineage, updated_at=row["updated_at"])
 
 
-def _sync(db, task_id=None, start=None):
+def _sync(db, task_id=None, start=None, end=None):
     """Materialize scheduled occurrences when they arrive, leaving manual plans week-specific."""
-    for plan in _scheduled(db, start, _today(), task_id):
+    today = _today()
+    until = min(end, today) if end else today
+    if start and start > until:
+        return
+    for plan in _scheduled(db, start, until, task_id):
         if not db.execute("SELECT 1 FROM plans WHERE id=?", (plan["id"],)).fetchone():
             _write(db, "plans", plan)
+
+
+def _sync_week(db, task_id, week):
+    start = _date(week)
+    _sync(db, task_id=task_id, start=start, end=_sunday(start))
 
 
 def _projection(db, week, task_id=None):
@@ -411,37 +425,50 @@ def _membership_views(rows, tasks):
     return list(memberships.values()), aliases
 
 
-def _find_membership(db, task, week):
+def _find_membership(db, task, week, preview_week=None):
     rows = [dict(row) for row in db.execute("SELECT * FROM plans WHERE task_id=? AND week=? ORDER BY rowid",
                                              (task["id"], week))]
+    if week == preview_week:
+        rows.extend(_projection(db, week, task["id"]).values())
     if not rows:
         return None
     return _membership_views(rows, {task["id"]: task})[0][0]
 
 
-def _get_plan(db, plan_id):
+def _get_plan(db, plan_id, preview_week=None, *, sync_week=False):
     if not isinstance(plan_id, str):
         raise ValueError("请选择周计划中的任务")
     row = db.execute("SELECT task_id,week FROM plans WHERE id=?", (plan_id,)).fetchone()
-    if not row:
-        parts = plan_id.split(":", 2)
-        projection = _projection(db, parts[1]).get(plan_id) if len(parts) == 3 and parts[0] == "p" else None
+    if row:
+        task_id, week = row["task_id"], row["week"]
+    else:
+        # Only recurring previews have an ID before their first write.
+        parts = plan_id.split(":", 3)
+        if len(parts) != 4 or parts[0] != "p" or parts[2] != "r":
+            raise ValueError("找不到周计划项，请刷新并重新选择")
+        week, task_id = parts[1], parts[3].rpartition(":")[0]
+    if sync_week or not row:
+        _sync_week(db, task_id, week)
+    if not row and not db.execute("SELECT 1 FROM plans WHERE id=?", (plan_id,)).fetchone():
+        projection = _projection(db, week, task_id).get(plan_id)
         if not projection:
             raise ValueError("找不到周计划项，请刷新并重新选择")
         _write(db, "plans", projection)
-        row = projection
-    task = _one(db, "tasks", row["task_id"], "任务")
-    return _find_membership(db, task, row["week"])
+    task = _one(db, "tasks", task_id, "任务")
+    return _find_membership(db, task, week, preview_week)
 
 
 def _join_week(db, task, week):
+    # Use the same oldest membership ID as a full calendar read, including
+    # when a historical recurrence has not yet been materialized.
+    _sync_week(db, task["id"], week)
     existing = _find_membership(db, task, week)
     if existing:
         return existing
     if task["status"] != "active":
         raise ValueError("只有进行中的任务可以加入周计划")
     # Materialize the same ID already offered by a recurring preview.
-    scheduled = next((p for p in _projection(db, week).values() if p["task_id"] == task["id"]), None)
+    scheduled = next(iter(_projection(db, week, task["id"]).values()), None)
     if scheduled:
         _write(db, "plans", scheduled)
         return scheduled
@@ -523,7 +550,7 @@ def _save_entry(db, data):
     if "task_id" in data and "plan_id" not in data:
         plan = _join_week(db, _one(db, "tasks", data["task_id"], "任务"), week)
     else:
-        plan = _get_plan(db, values.get("plan_id"))
+        plan = _get_plan(db, values.get("plan_id"), sync_week=True)
         if "task_id" in data and plan["task_id"] != data["task_id"]:
             raise ValueError("进展与周计划项的任务不一致")
     if plan["week"] != week:
@@ -592,6 +619,20 @@ def _with_utc_creation(rows):
         yield record
 
 
+def _entry_view(row, plan_id):
+    entry = dict(row)
+    entry["created_at"] = _utc_timestamp(entry["created_at"]).isoformat(timespec="microseconds")
+    entry.update(plan_id=plan_id, attachments=json.loads(entry["attachments"]), is_key=bool(entry["is_key"]))
+    return entry
+
+
+def entry_changes(db, entry_id, view_day=None):
+    row = _one(db, "entries", entry_id, "进展")
+    week = _iso(_monday(work_date(view_day or row["day"])))
+    plan = _get_plan(db, row["plan_id"], preview_week=week, sync_week=True)
+    return {"entry": _entry_view(row, plan["id"]), "plan": plan}
+
+
 def _state(db, day):
     day = work_date(day)
     _sync(db)
@@ -607,12 +648,8 @@ def _state(db, day):
         task["completed_at"] = (latest["created_at"]
                                 if task["status"] == "done" and latest and latest["after"] == "done" else None)
     plans, aliases = _plan_views(db, day, {task["id"]: task for task in tasks})
-    entries = sorted(_with_utc_creation(db.execute("SELECT * FROM entries")),
+    entries = sorted((_entry_view(row, aliases[row["plan_id"]]) for row in db.execute("SELECT * FROM entries")),
                      key=itemgetter("day", "created_at"), reverse=True)
-    for entry in entries:
-        entry["plan_id"] = aliases[entry["plan_id"]]
-        entry["attachments"] = json.loads(entry["attachments"])
-        entry["is_key"] = bool(entry["is_key"])
     return dict(tasks=tasks, plans=plans, entries=entries, events=events, plan_events=[], day_marks=week_marks(db, day))
 
 
@@ -621,7 +658,6 @@ def _command(db, action, payload):
         raise ValueError("无效的表单数据")
     if action == "task.status":
         return _change_task_status(db, payload)
-    _sync(db)
     if action == "task.save":
         return _save_task(db, payload)
     if action == "task.pin":

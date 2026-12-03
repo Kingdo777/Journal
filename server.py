@@ -103,7 +103,10 @@ def dispatch(db, action, data):
     if group in {"task", "plan", "entry", "day"}:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            return domain.command(db, action, data)
+            result = domain.command(db, action, data)
+            if action == "entry.save" and data.get("include_changes") is True:
+                result.update(domain.entry_changes(db, result["id"], data.get("view_day")))
+            return result
     if group == "report":
         return reports.dispatch(db, action, data)
     if group in {"assistant", "model"}:

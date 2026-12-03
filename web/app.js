@@ -71,13 +71,47 @@ async function result(response){
   if(!response.ok)throw new Error(data.error||'操作失败');
   return data;
 }
-const pendingStatusWrites=new Set();
+const pendingViewWrites=new Set();
 async function api(action,payload={}){
   const request=fetch('/api/'+encodeURIComponent(action),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).then(result);
-  if(action!=='task.status')return request;
-  pendingStatusWrites.add(request);
+  if(action!=='task.status' && action!=='entry.save')return request;
+  pendingViewWrites.add(request);
   try{return await request;}
-  finally{pendingStatusWrites.delete(request);}
+  finally{pendingViewWrites.delete(request);}
+}
+async function saveEntry(ctx,payload){
+  const currentAtSubmit=ctx.isCurrent();
+  const versionAtSubmit=payload.id?ctx.state.entries.find(e=>e.id===payload.id)?.updated_at:null;
+  const saved=await api('entry.save',{...payload,include_changes:true,view_day:ctx.day});
+  // A parent form may still be open after its nested “新建任务” form refreshed the page.
+  if(!currentAtSubmit){await refresh();return saved;}
+  if(!ctx.isCurrent())return saved;
+  const {entry,plan}=saved, state=ctx.state;
+  if(!entry || !plan || !state.tasks.some(task=>task.id===plan.task_id)){
+    await refresh();
+    return saved;
+  }
+  const membership=state.plans.findIndex(p=>p.task_id===plan.task_id && p.week===plan.week);
+  const oldPlan=state.plans[membership];
+  const index=state.entries.findIndex(e=>e.id===entry.id), previous=state.entries[index];
+  // An overlapping edit or an old membership alias needs a fresh authoritative snapshot.
+  if((oldPlan && (oldPlan.id!==plan.id || oldPlan.updated_at!==plan.updated_at)) ||
+      (previous && previous.updated_at!==entry.updated_at && previous.updated_at!==versionAtSubmit)){
+    await refresh();
+    return saved;
+  }
+  if(membership<0)state.plans.push(plan);
+  else state.plans[membership]=plan;
+  if(previous && previous.day===entry.day && previous.created_at===entry.created_at)state.entries[index]=entry;
+  else{
+    if(previous)state.entries.splice(index,1);
+    const next=state.entries.findIndex(e=>e.day<entry.day || (e.day===entry.day && e.created_at<entry.created_at));
+    state.entries.splice(next<0?state.entries.length:next,0,entry);
+  }
+  state.day_marks=state.day_marks.filter(mark=>mark.day!==entry.day || mark.kind!=='rest');
+  try{ctx.onEntrySaved?.(entry,plan,membership<0);}
+  catch{await refresh();}
+  return saved;
 }
 function upload(file){
   return fetch('/api/upload?name='+encodeURIComponent(file.name),{method:'POST',body:file}).then(result);
@@ -251,9 +285,9 @@ async function refresh(){
   clearTimeout(homeRollover);
   const mySeq=++seq;const r=route();top(r.page,r.day);
   try{
-    // If the user navigates during a save, the new page needs the committed status.
-    if(pendingStatusWrites.size){
-      await Promise.allSettled(pendingStatusWrites);
+    // If the user navigates during a save, the next view needs the committed data.
+    if(pendingViewWrites.size){
+      await Promise.allSettled(pendingViewWrites);
       if(mySeq!==seq)return;
     }
     const request=r.day?{day:r.day}:{};
@@ -261,6 +295,7 @@ async function refresh(){
     const state=await api('state',request);
     if(mySeq!==seq)return;
     const ctx={...r,day:r.day||clampDay(state.today),today:state.today,state,esc,week,shift,nav,go,api,refresh,upload,toast,isCurrent:()=>mySeq===seq,fileUrl:id=>'/files/'+encodeURIComponent(id)};
+    ctx.saveEntry=payload=>saveEntry(ctx,payload);
     ctx.openEntry=(entry=null,task=null,initial={})=>openEntry(ctx,entry,task,initial);
     ctx.openAssistant=(opts={})=>openAssistant(ctx,opts);
     const overview=r.page==='home'?overviewWeek(ctx):null;

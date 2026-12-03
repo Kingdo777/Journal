@@ -442,7 +442,7 @@ async function submitMessage(a,message,pendingFiles=[],selection=null) {
         await saveDraft(a,prev,i);saved++;
       }
       const note=[saved?'已写入 '+saved+' 条进展。':'',unassigned?'另有 '+unassigned+' 条待选择任务，可从上方草稿卡片补全。':''].join('');
-      reply(note);if(saved)await a.ctx.refresh();
+      reply(note);
       return;
     }
     if (/^确认(变更|修改|切换)?[。！!\s]*$/.test(message) && prev?.status_change && !prev.statusDone){
@@ -508,7 +508,10 @@ async function finishOperation(a,msg,cancel){
       if(result.navigation)msg.navigation=result.navigation;
     }
     persist();
-    if(!cancel)await a.ctx.refresh();
+    if(!cancel){
+      paint(a);
+      await a.ctx.refresh();
+    }
   }finally{pendingOperations.delete(token);paint(a);}
 }
 async function applyStatus(a,msg){
@@ -534,7 +537,7 @@ async function saveDraft(a,msg,idx){
     const p={day:d.day,plan_id:d.plan_id,title:d.title,detail:d.detail||'',attachments:d.attachments||[],source:d.source||'assistant',client_token:token};
     if(typeof d.is_key==='boolean')p.is_key=d.is_key;
     if(d.id||d.entry_id){p.id=d.entry_id||d.id;if(d.expected_updated_at)p.expected_updated_at=d.expected_updated_at;}
-    const result=await a.ctx.api('entry.save',p);
+    const result=await a.ctx.saveEntry(p);
     d.saved=true;d.savedEntryId=result.id;
   }finally{pendingSaves.delete(token);persist();updateClearButton(a);}
 }
@@ -550,7 +553,7 @@ function openDraft(a,uid,i){
   const initial={...draft};
   if(!original)delete initial.id;
   initial._submit=async p=>{
-    const saved=await a.ctx.api('entry.save',{...p,client_token:draftToken(msg,i)});
+    const saved=await a.ctx.saveEntry({...p,client_token:draftToken(msg,i)});
     draft.is_key=p.is_key;
     return saved;
   };
@@ -563,7 +566,7 @@ function openCandidate(a,id){
   const {day,plan_id,title,detail,source,attachments}=candidate;
   a.ctx.openEntry(null,null,{day,plan_id,title,detail,attachments:attachments||[],source:source||'codex',
     _submit:p=>a.ctx.api('collector.confirm',{...p,id}),
-    _afterSave:()=>loadInbox(a)});
+    _afterSave:async()=>{await loadInbox(a);await a.ctx.refresh();}});
 }
 async function runCollector(a) {
   if(a.collecting)return;
@@ -633,7 +636,7 @@ function bindPage(el,a) {
       }
       if(b.hasAttribute('data-confirm-index')){
         const m=logFor(a.key).find(m=>m.uid===b.dataset.msg);b.disabled=true;
-        try{await saveDraft(a,m,b.dataset.confirmIndex);await a.ctx.refresh();paint(a);a.ctx.toast('进展已记录');}finally{b.disabled=false;}
+        try{await saveDraft(a,m,b.dataset.confirmIndex);paint(a);a.ctx.toast('进展已记录');}finally{b.disabled=false;}
         return;
       }
       if(b.hasAttribute('data-draft-index')){openDraft(a,b.dataset.msg,b.dataset.draftIndex);return;}

@@ -1,6 +1,8 @@
 """Read journal data or prepare a versioned, one-time confirmation for a local change."""
 import json
 from secrets import token_urlsafe
+from threading import Lock
+from weakref import WeakValueDictionary
 
 import collector
 import domain
@@ -66,6 +68,16 @@ KIND = {"short": "短期", "long": "长期", "ongoing": "常设", "recurring": "
 PERIOD = {"day": "日报", "week": "周报", "month": "月报", "year": "年报"}
 DAY_MARKS = {"rest": "休息（无进展）", "overtime": "周末加班"}
 TABLES = {"task": "tasks", "plan": "plans", "entry": "entries", "collector": "codex_candidates", "model": "llm_profiles"}
+
+# Confirmation requests reach the single journal HTTP service. Hold only a
+# per-token lock while external I/O runs, so a duplicate waits for its receipt.
+_token_locks = WeakValueDictionary()
+_token_locks_guard = Lock()
+
+
+def _token_lock(token):
+    with _token_locks_guard:
+        return _token_locks.setdefault(token, Lock())
 
 
 def init(db):
@@ -280,14 +292,16 @@ def _record_targets(db, p):
         raise ValueError("请指定这条周计划记录对应的任务")
     day = domain.work_date(p["day"], "工作日期")
     week = domain._monday(day).isoformat()
-    data = domain.state(db, p["day"])
+    plan = None
     if p.get("task_id"):
         task = domain._one(db, "tasks", p["task_id"], "任务")
         kind = task["kind"]
+        domain._sync_week(db, task["id"], week)
+        plan = domain._find_membership(db, task, week, preview_week=week)
     else:
         title = domain._text(p["task_title"], "新任务名称")
-        matches = [t for t in data["tasks"] if t["title"].strip().casefold() == title.casefold()]
-        if matches:
+        folded = title.casefold()
+        if any(row[0].strip().casefold() == folded for row in db.execute("SELECT title FROM tasks")):
             raise ValueError("已有同名任务，请选定已有任务或填写其他名称")
         task = None
         kind = p.get("task_kind", "short")
@@ -295,8 +309,6 @@ def _record_targets(db, p):
         raise ValueError("无效的任务类型")
     if p.get("complete_task") and kind not in ("short", "long"):
         raise ValueError("常设或周期任务可以记录本次进展，请保留任务状态")
-    plan = next((item for item in data["plans"]
-                 if task and item["task_id"] == task["id"] and item["week"] == week), None)
     if p.get("plan_id"):
         requested = domain._get_plan(db, p["plan_id"])
         if not plan or requested["id"] != plan["id"]:
@@ -494,15 +506,21 @@ def execute(db, token):
             raise
         finally:
             db.execute("RELEASE journal_execute")
+    action = db.execute("SELECT action FROM assistant_operations WHERE token=?", (token,)).fetchone()
+    if action and action[0] in ("model.test", "collector.run"):
+        with _token_lock(token):
+            return _execute_external(db, token)
     return domain._transact(db, _execute, token)
 
 
-def _execute(db, token):
+def _operation(db, token):
     row = db.execute("SELECT * FROM assistant_operations WHERE token=?", (token,)).fetchone()
     if not row:
         raise ValueError("找不到这项待确认操作")
-    if row["receipt"]:
-        return json.loads(row["receipt"])
+    return row
+
+
+def _confirmed_params(db, row):
     action, p = row["action"], json.loads(row["params"])
     if action == "plan.status" or (action == "plan.save" and p.keys() - set(ACTIONS["plan.save"])):
         raise ValueError("周计划已调整为任务清单，请重新生成操作预览")
@@ -528,7 +546,42 @@ def _execute(db, token):
         raise ValueError("关联记录或设置已变化，请重新生成操作预览")
     if action == "collector.save" and sorted(set(map(collector.project_path, p["projects"]))) != p["projects"]:
         raise ValueError("项目目录已变化，请重新生成操作预览")
+    return action, p, refs
+
+
+def _execute_external(db, token):
+    import assistant_service
+
+    # Validate and load the exact approved destination(s) from one snapshot.
+    # The network request or directory scan can then run outside a transaction.
+    with db:
+        db.execute("BEGIN")
+        row = _operation(db, token)
+        if row["receipt"]:
+            return json.loads(row["receipt"])
+        action, p, refs = _confirmed_params(db, row)
+        if action == "model.test":
+            profile = assistant_service._resolve_profile(db, p)
+        else:
+            inputs = collector.collection_inputs(db)
+    if action == "model.test":
+        result = assistant_service.test_connection(profile)
+    else:
+        result = collector.collect(db, p["day"], inputs)
+    with db:
+        return _record_receipt(db, token, action, p, refs, result)
+
+
+def _execute(db, token):
+    row = _operation(db, token)
+    if row["receipt"]:
+        return json.loads(row["receipt"])
+    action, p, refs = _confirmed_params(db, row)
     result = _write(db, action, p, refs)
+    return _record_receipt(db, token, action, p, refs, result)
+
+
+def _record_receipt(db, token, action, p, refs, result):
     reply = "已执行「" + WRITE_TITLES[action] + "」。"
     if action == "plan.save" and result.get("parent_id"):
         child_name = p["new_task"]["title"]
@@ -549,7 +602,8 @@ def _execute(db, token):
 def cancel(db, token):
     if not isinstance(token, str) or not token or len(token) > 128:
         raise ValueError("操作凭证无效")
-    return domain._transact(db, _cancel, token)
+    with _token_lock(token):
+        return domain._transact(db, _cancel, token)
 
 
 def _cancel(db, token):

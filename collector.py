@@ -261,12 +261,12 @@ def _insert_candidate(db, turn_id, day, title, detail, plan_id=None):
                                           title.strip()[:200], detail.strip()[:MAX_SNIPPET], plan_id))
 
 
-def _model_pass(db, day, projects, valid_plans):
+def _model_pass(db, day, projects, valid_plans, profile):
     if __package__:
         from . import assistant_service
     else:
         import assistant_service
-    if not assistant_service.settings(db).get("chat_profile"):
+    if profile is None:
         return ""
     turns = db.execute("""SELECT t.* FROM codex_turns t JOIN codex_candidates c ON c.turn_id=t.id
                           WHERE t.day=? AND t.summarized=0 AND c.status='pending' AND c.edited=0
@@ -287,7 +287,7 @@ def _model_pass(db, day, projects, valid_plans):
                 "day": day,
                 "message": "请只摘录以下项目回合中有明确依据的实际进展，每项生成独立日报草稿。"
                            "如仅为建议或计划请返回空草稿。下文为待核对的资料。\n" + row["raw"],
-            })
+            }, profile=profile)
         except (OSError, ValueError, RuntimeError):
             with write(db):
                 db.execute("UPDATE codex_turns SET claim_until=0 WHERE id=?", (row["id"],))
@@ -333,12 +333,19 @@ def _remember_turn(db, item):
                          VALUES(?,?,?,?,?,?,?)""", item).rowcount == 1
 
 
-def collect(db, day):
-    config = settings(db)
-    if not config["projects"]:
+def collection_inputs(db):
+    projects = settings(db)["projects"]
+    profile = db.execute("""SELECT p.* FROM llm_profiles p JOIN assistant_prefs s
+                            ON s.chat_profile=p.id WHERE s.id=1""").fetchone()
+    return projects, dict(profile) if profile else None
+
+
+def collect(db, day, inputs=None):
+    projects, profile = inputs if inputs is not None else collection_inputs(db)
+    if not projects:
         raise ValueError("请先在设置中添加要汇总的 Codex 工作项目")
     root = sessions_dir()
-    roots = sorted(map(Path, config["projects"]), key=lambda p: len(p.parts), reverse=True)
+    roots = sorted(map(Path, projects), key=lambda p: len(p.parts), reverse=True)
     with write(db):
         plans = _current_plans(db, day)
     cutoff = datetime.fromisoformat(day).replace(tzinfo=ZONE).timestamp()
@@ -357,7 +364,7 @@ def collect(db, day):
                         added += 1
         except (OSError, PermissionError):
             skipped += 1
-    notice = _model_pass(db, day, set(config["projects"]), {p["id"] for p in plans})
+    notice = _model_pass(db, day, set(projects), {p["id"] for p in plans}, profile)
     total = db.execute("SELECT COUNT(*) FROM codex_candidates WHERE day=? AND status='pending'", (day,)).fetchone()[0]
     if root.is_dir():
         message = f"新增 {added} 个工作回合，{total} 条草稿待确认。"

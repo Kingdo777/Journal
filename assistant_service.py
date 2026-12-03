@@ -659,9 +659,11 @@ def _plans_subtask(result, tasks):
     return any(task["id"] == params.get("task_id") and task.get("parent_id") for task in tasks)
 
 
-def _chat(db, data, trial=False, capture=False):
+def _chat(db, data, trial=False, capture=False, capture_profile=None):
     prefs = db.execute("SELECT chat_profile,preferences FROM assistant_prefs WHERE id=1").fetchone()
-    if trial and (data.get("id") or data.get("base_url")):
+    if capture and capture_profile is not None:
+        profile = capture_profile
+    elif trial and (data.get("id") or data.get("base_url")):
         profile = _resolve_profile(db, data)
     else:
         if not prefs["chat_profile"] and not trial and not capture:
@@ -791,9 +793,9 @@ def _offer_missing_task(db, result, ctx, data):
     return _route_result(db, route, ctx, data, result["mode"])
 
 
-def capture_activity(db, data):
+def capture_activity(db, data, profile=None):
     """Internal importer path. Only produces reviewable drafts."""
-    return _chat(db, data, capture=True)
+    return _chat(db, data, capture=True, capture_profile=profile)
 
 
 def _save_model(db, data):
@@ -814,6 +816,15 @@ def _delete_model(db, data):
     return {"ok": True}
 
 
+def test_connection(profile):
+    try:
+        _completion(profile, "Respond only with OK.", [{"role":"user","content":"Connection test."}],
+                    timeout=MODEL_PROBE_TIMEOUT)
+    except ValueError as exc:
+        return {"ok": False, "message": str(exc)}
+    return {"ok": True, "message": "连接成功，当前模型已返回聊天结果。"}
+
+
 def dispatch(db, action, payload):
     data = payload or {}
     if action == "model.list":
@@ -827,13 +838,7 @@ def dispatch(db, action, payload):
         db.execute("UPDATE assistant_prefs SET preferences=? WHERE id=1", (prefs,))
         return {"ok": True}
     if action == "model.test":
-        profile = _resolve_profile(db, data)
-        try:
-            _completion(profile, "Respond only with OK.", [{"role":"user","content":"Connection test."}],
-                        timeout=MODEL_PROBE_TIMEOUT)
-        except ValueError as exc:
-            return {"ok": False, "message": str(exc)}
-        return {"ok": True, "message": "连接成功，当前模型已返回聊天结果。"}
+        return test_connection(_resolve_profile(db, data))
     if action == "model.trial":
         return _chat(db, data, trial=True)
     if action == "model.delete":

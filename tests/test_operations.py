@@ -5,7 +5,10 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import date
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -144,6 +147,19 @@ class OperationTests(unittest.TestCase):
         self.assertEqual([e["attachments"] for e in state["entries"]], [[{"id":"blob-id","name":"日志.txt"}]])
         self.assertIn("服务正常", ops.prepare(self.db, "report.get", {"day":self.day})["reply"])
         self.assertIn(state["entries"][0]["id"], ops.prepare(self.db, "entry.list", {})["reply"])
+
+    def test_work_record_checks_only_its_task_and_projected_week(self):
+        self.enterContext(patch.object(domain, "_today", return_value=date(2026, 12, 3)))
+        task = domain.command(self.db, "task.save", {"title": "例行复核", "kind": "recurring",
+            "anchor": "2026-12-07", "repeat_days": 1, "auto_plan": True})["id"]
+        day = "2026-12-08"
+        plan = domain.state(self.db, day)["plans"][0]
+        with patch.object(domain, "state", side_effect=AssertionError("record loaded the whole journal")):
+            preview = self.proposal("work.record", task_id=task, day=day, title="完成复核", plan_id=plan["id"])
+            receipt = ops.execute(self.db, preview["token"])
+        self.assertEqual(receipt["result"]["plan_id"], plan["id"])
+        saved = domain.state(self.db, day)["entries"]
+        self.assertEqual([(e["id"], e["plan_id"]) for e in saved], [(receipt["result"]["entry_id"], plan["id"])])
 
     def test_weekly_membership_chat_add_create_and_record(self):
         self.configure_chat_for_commands()
@@ -412,6 +428,56 @@ class OperationTests(unittest.TestCase):
                 self.assertIn("通过" if ok else "失败", result["reply"])
                 self.assertEqual(ops.execute(self.db, card["token"]), result)
                 probe.assert_called_once()
+
+    def test_slow_confirmations_allow_progress_saves_and_share_one_receipt(self):
+        model = assistant_service.dispatch(self.db, "model.save", {"model":"test", "base_url":"http://localhost/v1"})["profile"]
+        collector.save_settings(self.db, {"projects":[str(self.path.parent)]})
+        self.db.commit()
+        task = domain.command(self.db, "task.save", {"title":"独立任务"})["id"]
+        for action, args, slow_step, value in (
+            ("model.test", {"id":model["id"]}, "assistant_service._completion", "OK"),
+            ("collector.run", {"day":self.day}, "collector._model_pass", ""),
+        ):
+            with self.subTest(action=action):
+                token = self.proposal(action, **args)["token"]
+                entered, finish = Event(), Event()
+
+                def wait_for_progress(*args, **kwargs):
+                    entered.set()
+                    self.assertTrue(finish.wait(5))
+                    return value
+
+                def confirm():
+                    with closing(self.connect()) as db:
+                        return ops.execute(db, token)
+
+                with patch.object(collector, "sessions_dir", return_value=self.path.parent), \
+                     patch(slow_step, side_effect=wait_for_progress) as external, ThreadPoolExecutor(2) as pool:
+                    first = pool.submit(confirm)
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        duplicate = pool.submit(confirm)
+                        self.db.execute("PRAGMA busy_timeout=150")
+                        domain.command(self.db, "entry.save", {"task_id":task, "title":action, "day":self.day})
+                    finally:
+                        finish.set()
+                    self.assertEqual(first.result(), duplicate.result())
+                    self.assertEqual(first.result(), ops.execute(self.db, token))
+                    external.assert_called_once()
+                    with self.assertRaisesRegex(ValueError, "已经执行"):
+                        ops.cancel(self.db, token)
+
+    def test_failed_collection_can_retry_the_same_confirmation(self):
+        collector.save_settings(self.db, {"projects":[str(self.path.parent)]})
+        self.db.commit()
+        token = self.proposal("collector.run", day=self.day)["token"]
+        with patch.object(collector, "sessions_dir", return_value=self.path.parent), \
+             patch.object(collector, "_model_pass", side_effect=[RuntimeError("retry"), ""]) as work:
+            with self.assertRaisesRegex(RuntimeError, "retry"):
+                ops.execute(self.db, token)
+            result = ops.execute(self.db, token)
+            self.assertEqual(ops.execute(self.db, token), result)
+            self.assertEqual(work.call_count, 2)
 
     def test_collector_settings_preview_full_roots_and_stale_scheduler(self):
         root = str(self.path.parent.resolve())

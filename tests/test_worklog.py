@@ -411,6 +411,49 @@ class WorklogTests(unittest.TestCase):
         self.assertIs(flags[key], False)
         self.assertIs(flags[ordinary], True)
 
+    def test_entry_save_only_materializes_the_target_tasks_week(self):
+        self.day = date(2025, 1, 1)
+        regular = self.task("普通任务")
+        recurring = self.task("巡检", "recurring", repeat_days=1, anchor="2025-01-01", auto_plan=True)
+        other = self.task("其他巡检", "recurring", repeat_days=1, anchor="2025-01-01", auto_plan=True)
+        self.day = date(2026, 12, 3)
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        self.addCleanup(self.db.set_trace_callback, None)
+
+        self.command("entry.save", task_id=regular, day="2026-12-03", title="普通记录")
+        # A caller may still hold a Friday preview after the week has ended.
+        prefix = f"p:2026-11-23:r:{recurring}:"
+        result = self.command("entry.save", plan_id=prefix + "2026-11-27", day="2026-11-27", title="补记")
+        stored_plan = self.db.execute("SELECT plan_id FROM entries WHERE id=?", (result["id"],)).fetchone()[0]
+        self.assertEqual(stored_plan, prefix + "2026-11-23")
+        checks = [sql for sql in statements if sql.startswith("SELECT 1 FROM plans WHERE id=")]
+        self.assertLessEqual(len(checks), 8)  # Seven due days and the requested preview ID.
+        self.assertFalse(any(other in sql for sql in checks))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM plans WHERE task_id=? AND week=?",
+                                         (recurring, "2026-11-23")).fetchone()[0], 7)
+
+        # A future week's projected ID can be saved first. It remains canonical
+        # when that week arrives and earlier calendar dates are materialized.
+        prefix = f"p:2026-12-07:r:{recurring}:"
+        future = prefix + "2026-12-11"
+        entry = self.command("entry.save", plan_id=future, day="2026-12-11", title="未来周")
+        self.day = date(2026, 12, 9)
+        self.command("entry.save", id=entry["id"], title="已复核")
+        linked = self.db.execute("SELECT plan_id FROM entries WHERE id=?", (entry["id"],)).fetchone()[0]
+        self.assertEqual(linked, future)
+        occurrences = [row[0] for row in self.db.execute(
+            "SELECT occurrence FROM plans WHERE task_id=? AND week=? ORDER BY occurrence", (recurring, "2026-12-07"))]
+        self.assertEqual(occurrences, ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-11"])
+
+    def test_disabling_recurrence_preserves_occurrences_due_under_the_old_rule(self):
+        task = self.task("质量巡检", "recurring", repeat_days=1, anchor="2026-11-30", auto_plan=True)
+        self.day = date(2026, 12, 2)
+        self.command("task.save", id=task, auto_plan=False)
+        self.day = date(2026, 12, 7)
+        plans = self.state()["plans"]
+        self.assertEqual([p["occurrences"] for p in plans], [["2026-11-30", "2026-12-01", "2026-12-02"]])
+
     def test_key_progress_migrates_existing_records_once(self):
         plan = self.plan(self.task())
         self.db.execute("DROP TABLE entries")

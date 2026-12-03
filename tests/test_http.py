@@ -259,6 +259,43 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(http("GET", "/files/" + file["id"]+"?space=demo")[0], 404)
         self.assertEqual(http("POST", "/api/entry.save", {"plan_id": plan, "day": "2000-01-01", "title": "错周"})[0], 400)
 
+    def test_entry_save_changes_match_state_for_retries_edits_and_recurring_previews(self):
+        today = "2026-12-03"
+        self.enterContext(patch.object(server.domain, "_today", return_value=date.fromisoformat(today)))
+        task = self.call("task.save", {"title": "巡检", "kind": "recurring", "anchor": today,
+                                       "auto_plan": True, "repeat_days": 1})["id"]
+        code, file = http("POST", "/api/upload?name=notes.txt", b"test", content_type="application/octet-stream")
+        self.assertEqual(code, 201)
+        future = "2026-12-08"
+        request = {"task_id": task, "day": future, "title": "巡检记录", "attachments": [file],
+                   "is_key": True, "include_changes": True, "view_day": future, "client_token": "save-once"}
+
+        def assert_matches_state(saved, view_day):
+            view = self.call("state", {"day": view_day})
+            self.assertEqual(saved["entry"], next(row for row in view["entries"] if row["id"] == saved["id"]))
+            self.assertEqual(saved["plan"], next(row for row in view["plans"] if row["id"] == saved["entry"]["plan_id"]))
+
+        saved = self.call("entry.save", request)
+        self.assertEqual(saved["entry"]["attachments"], [file])
+        self.assertIs(saved["entry"]["is_key"], True)
+        self.assertEqual(len(saved["plan"]["occurrences"]), 7)
+        assert_matches_state(saved, future)
+        replayed = self.call("entry.save", {**request, "view_day": today})
+        self.assertEqual(replayed["id"], saved["id"])
+        self.assertEqual(len(replayed["plan"]["occurrences"]), 1)
+        assert_matches_state(replayed, today)
+
+        other = self.call("task.save", {"title": "复核"})["id"]
+        edit = {"id": saved["id"], "expected_updated_at": saved["updated_at"], "task_id": other,
+                "day": today, "detail": "补充说明", "include_changes": True}
+        changed = self.call("entry.save", edit)
+        self.assertEqual(changed["plan"]["task_id"], other)
+        self.assertEqual(changed["entry"]["attachments"], [file])
+        assert_matches_state(changed, today)
+        self.assertEqual(http("POST", "/api/entry.save", edit)[0], 400)
+        self.assertEqual(self.call("entry.save", {**request, "include_changes": False}),
+                         {"id": saved["id"], "updated_at": changed["updated_at"]})
+
     def test_day_marks_persist_by_week_and_can_be_changed_or_cleared(self):
         self.enterContext(patch.object(server.domain, "_today", return_value=date(2027, 1, 4)))
         weekend = {"day":"2027-01-03", "kind":"rest"}

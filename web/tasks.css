@@ -142,6 +142,9 @@
 .tw-filters select,.tw-filters .tw-date-filter {font-size:11.5px;min-height:27px}
 .tw-stream {padding-bottom:18px}
 .tw-node {position:relative;display:grid;grid-template-columns:50px 12px minmax(0,1fr);column-gap:11px}
+@media screen {
+  .tw-node {content-visibility:auto;contain-intrinsic-block-size:auto 48px}
+}
 .tw-node::before {content:'';position:absolute;left:66px;top:0;bottom:0;width:1px;background:#d6e3db}
 .tw-stream>.tw-node:first-child::before {top:24px}
 .tw-stream>.tw-node:last-child::before {bottom:calc(100% - 24px)}

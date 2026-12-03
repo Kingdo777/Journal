@@ -27,7 +27,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | `task.status` | `id, status`，可传 `expected_updated_at, calendar_day` | 返回 `id, updated_at`。提供正在查看的日期 `calendar_day` 时，额外返回这项任务已保存的周计划及查看周的预排计划（`plans`），还有当前和未来自动排期的周一日期列表（`projected_plan_weeks`）。 |
 | `task.pin` | `id, pinned`，可传 `expected_updated_at` | 只有 `parent_id` 为空的一级任务可以置顶。返回 `id, pinned, updated_at`。`pinned` 是布尔值，在 `state.tasks` 中可读取，默认为 `false`。用 `task.save` 将已置顶的任务移到其他任务下时，会自动取消置顶。 |
 | `plan.save` | `task_id` 与 `new_task` 二选一。`new_task` 填新任务字段，如 `{"title":"核对报表"}`。可传 `week`（当前查看周内的日期，默认本周）。 | 将进行中的任务或子任务加入该周，已选入的任务返回相同计划标识。提供 `new_task` 时在一次提交中新建任务并加入周计划。返回 `id, task_id, updated_at`。 |
-| `entry.save` | 新建用 `day, title` 和 `task_id` 或 `plan_id`。可选 `detail, attachments, source, client_token, is_key`。`is_key` 为布尔值，标记这条进展是否是关键节点。新建默认 false，编辑时省略则沿用原标记。编辑传 `id` 和变动字段，可传 `expected_updated_at`。 | `id, updated_at`。传 `task_id` 时复用或加入工作日期所在周的计划；传 `plan_id` 时须和进展日在同一周。新建重试使用原 `client_token`（1 至 256 字符）。编辑省略 `attachments` 会保留原附件。显式传入列表会替换整组。 |
+| `entry.save` | 新建用 `day, title` 和 `task_id` 或 `plan_id`。可选 `detail, attachments, source, client_token, is_key`。`is_key` 为布尔值，标记这条进展是否是关键节点。新建默认 false，编辑时省略则沿用原标记。编辑传 `id` 和变动字段，可传 `expected_updated_at`。 | `id, updated_at`。传 `task_id` 时复用或加入工作日期所在周的计划；传 `plan_id` 时须和进展日在同一周。新建重试使用原 `client_token`（1 至 256 字符）。编辑省略 `attachments` 会保留原附件。显式传入列表会替换整组。传 `include_changes=true` 可同时取得这条 `entry` 及其对应的 `plan`，字段与 `state` 一致。`view_day` 可指定当前查看的日期，缺省使用进展日期。 |
 
 任务的 `detail` 是可选文本，`attachments` 是已上传文件的引用列表。`state.tasks` 返回文件的 `id, name`。已有任务默认详情为空字符串，附件为空列表。通过 `task.save` 编辑时省略字段会保留原值，传 `""` 或 `[]` 可分别清空详情或附件。传入附件列表时，以此替换任务的全部附件。
 

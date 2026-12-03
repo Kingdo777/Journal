@@ -233,8 +233,9 @@ function fileLinks(ctx, files, download=false) {
     return '<a class="tw-file" href="'+esc(ctx.fileUrl(file.id))+'" '+action+'>'+icon('clip')+name+'</a>';
   }).join('');
 }
-function timelineDate(day, showYear) {
-  const year=showYear?'<small>'+esc(day.slice(0,4))+'</small>':'';
+function timelineDate(day, previous) {
+  if(day===previous)return '';
+  const year=day.slice(0,4)!==previous?.slice(0,4)?'<small>'+esc(day.slice(0,4))+'</small>':'';
   return '<time datetime="'+esc(day)+'" title="'+esc(day)+'">'+year+esc(shortDate(day))+'</time>';
 }
 function timelineNode(ctx,entry,dateLabel,source) {
@@ -245,7 +246,7 @@ function timelineNode(ctx,entry,dateLabel,source) {
   const nodeClass=entry.is_key?' tw-key-node':' tw-ordinary-node';
   const tag=entry.is_key?'<span class="entry-key-tag">关键进展</span>':'';
   const sourceTag=source?'<span class="tw-entry-source">'+icon('branch')+esc(source)+'</span>':'';
-  return '<div class="tw-node'+nodeClass+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail" data-key="'+esc(entry.id)+'"><summary><span class="tw-entry-summary"><strong>'+tag+linkifyText(entry.title)+'</strong>'+sourceTag+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
+  return '<div class="tw-node'+nodeClass+'" data-day="'+esc(entry.day)+'" data-created="'+esc(entry.created_at)+'"><div class="tw-date">'+dateLabel+'</div><span class="tw-dot" aria-hidden="true"></span><details class="tw-node-detail" data-key="'+esc(entry.id)+'"><summary><span class="tw-entry-summary"><strong>'+tag+linkifyText(entry.title)+'</strong>'+sourceTag+'</span>'+icon('down')+'</summary><div class="tw-node-body">'+details+'</div></details></div>';
 }
 
 let previousTask;
@@ -259,10 +260,7 @@ function progressFeed(ctx,sources,period,dayFilter='',selectedIds=null) {
       sourceByPlan.set(plan.id,sources.get(plan.task_id));
     }
   }
-  const items=entries.filter(entry=>sourceByPlan.has(entry.plan_id)
-    && (!dayFilter || entry.day===dayFilter)
-    && (!period.startDay || entry.day>=period.startDay)
-    && (!period.endDay || entry.day<=period.endDay));
+  const items=entries.filter(entry=>sourceByPlan.has(entry.plan_id) && matchesTimelineDay(entry,period,dayFilter));
   if(!items.length){
     if(dayFilter)return blank('当天暂无已确认进展','可选择其他日期，或在此补记当天的工作。');
     if(period.startDay)return blank('所选时段暂无进展','可切换时段，或添加一条进展。');
@@ -273,10 +271,14 @@ function progressFeed(ctx,sources,period,dayFilter='',selectedIds=null) {
   visible.sort((a,b)=>b.day.localeCompare(a.day)||b.created_at.localeCompare(a.created_at));
   const rows=visible.map((entry,index)=>{
     const prior=visible[index-1]?.day;
-    const label=entry.day===prior?'':timelineDate(entry.day,entry.day.slice(0,4)!==prior?.slice(0,4));
+    const label=timelineDate(entry.day,prior);
     return timelineNode(ctx,entry,label,sourceByPlan.get(entry.plan_id));
   });
   return '<div class="tw-stream">'+rows.join('')+'</div>';
+}
+function matchesTimelineDay(entry,period,dayFilter) {
+  return (!dayFilter || entry.day===dayFilter) && (!period.startDay || entry.day>=period.startDay)
+    && (!period.endDay || entry.day<=period.endDay);
 }
 function taskDetail(ctx,task,period,byId,sources) {
   const {tasks}=data(ctx);
@@ -362,8 +364,7 @@ function focusEntry(id, ordinary) {
   if(!id)return;
   const toggle=document.getElementById('tw-key-only');
   if(ordinary && toggle?.getAttribute('aria-pressed')==='true')toggle.click();
-  const nodes=document.querySelectorAll('#tw-feed .tw-node-detail');
-  const node=Array.from(nodes).find(el=>el.dataset.key===id);
+  const node=document.querySelector('#tw-feed .tw-node-detail[data-key="'+CSS.escape(id)+'"]');
   if(node){
     node.open=true;
     node.scrollIntoView({block:'nearest'});
@@ -581,12 +582,12 @@ export function openEntry(ctx, entry=null, preferredTaskId=null, initial={}) {
     const payload={task_id:task,day:el.day.value,title:el.title.value.trim(),detail:el.detail.value.trim(),is_key:el.is_key.checked,attachments:await saveAttachments(),source:draft.source||'manual',client_token:clientToken};
     if(selected)payload.plan_id=selected.id;
     if(editing)Object.assign(payload,{id:entry.id,expected_updated_at:entry.updated_at});
-    const result=initial._submit?await initial._submit(payload):await ctx.api('entry.save',payload);
+    const result=initial._submit?await initial._submit(payload):await ctx.saveEntry(payload);
     if(initial._afterSave) {
       try{await initial._afterSave(result);}catch(error){ctx.toast('进展已保存，'+message(error));}
     }
-    await refreshed(ctx,editing?'进展已更新':'进展已记录');
-    if(ctx.page==='tasks')focusEntry(result?.entry_id||result?.id,!payload.is_key);
+    ctx.toast(editing?'进展已更新':'进展已记录');
+    if(ctx.page==='tasks' && ctx.isCurrent())focusEntry(result?.entry_id||result?.id,!payload.is_key);
     return result;
   });
   const el=form.elements;
@@ -648,6 +649,9 @@ export function bindTasks(ctx) {
   const updateLibrary=page.querySelector('.tw-workbench')?bindLibrary(ctx,page,pendingStatuses):null;
   const week=page.querySelector('#tw-plan-week');
   if(week){
+    ctx.onEntrySaved=()=>{
+      page.querySelector('.tw-plan-content').innerHTML=weeklyTaskList(ctx,selectedWeek(ctx),pendingStatuses);
+    };
     week.onchange=()=>{if(week.reportValidity()&&inRange(week.value))ctx.go('plan',{day:week.value});};
     page.querySelector('.tw-plan-content').onclick=ev=>{
       const toggle=ev.target.closest('[data-week-branch]');
@@ -717,7 +721,7 @@ function bindLibrary(ctx,page,pendingStatuses) {
   const query=page.querySelector('#tw-query'), kind=page.querySelector('#tw-kind'), status=page.querySelector('#tw-state');
   const year=page.querySelector('#tw-year'), month=page.querySelector('#tw-month'), week=page.querySelector('#tw-week');
   const results=page.querySelector('.tw-results-bar'), clear=page.querySelector('#tw-clear-library'), count=page.querySelector('.tw-result-count');
-  let current, filters, period, plannedIds, updateTimeline, visibleIds;
+  let current, filters, period, plannedIds, timeline, visibleIds;
 
   function updateChildAction(){
     const button=content.querySelector('[data-tw="new-child"]');
@@ -726,9 +730,9 @@ function bindLibrary(ctx,page,pendingStatuses) {
   function showDetail(task,missing=false) {
     list.querySelector('[aria-current]')?.removeAttribute('aria-current');
     if(task)list.querySelector('[data-id="'+CSS.escape(task.id)+'"]')?.setAttribute('aria-current','true');
-    if(task===current){updateTimeline?.(period);return;}
+    if(task===current){timeline?.setPeriod(period);return;}
     current=task;
-    updateTimeline=null;
+    timeline=null;
     if(task){
       const ids=descendants(ctx.state.tasks,task.id);
       const sources=new Map();
@@ -743,7 +747,7 @@ function bindLibrary(ctx,page,pendingStatuses) {
         control.value=pendingStatuses.get(task.id);
         control.disabled=true;
       }
-      updateTimeline=bindTimeline(ctx,content,sources,period);
+      timeline=bindTimeline(ctx,content,sources,period);
     }else if(!ctx.state.tasks.length){
       content.innerHTML=blank('建立你的第一项任务','创建任务或子任务后，可将它加入周计划。');
     }else{
@@ -881,6 +885,13 @@ function bindLibrary(ctx,page,pendingStatuses) {
     const entry=ctx.state.entries.find(e=>e.id===ctx.focus);
     if(entry)focusEntry(entry.id,!entry.is_key);
   }
+  ctx.onEntrySaved=(entry,plan,newMembership)=>{
+    if(newMembership && period.year){
+      plannedIds=plannedTaskIds(ctx.state,period);
+      renderMatches();
+    }
+    timeline?.updateEntry(entry,plan.task_id);
+  };
   return (task,calendarChanged)=>{
     updateChildAction();
     page.querySelector('.tw-active-count').textContent=ctx.state.tasks.filter(t=>t.status==='active').length;
@@ -907,12 +918,45 @@ function bindTimeline(ctx,content,sources,period) {
   date.onchange=()=>{if(date.reportValidity())update();};
   if(sub)sub.onchange=update;
   reset.onclick=()=>{date.value='';if(sub)sub.value='';update();};
-  return next=>{
+  function setPeriod(next){
     if(next.startDay===period.startDay && next.endDay===period.endDay)return;
     period=next;
     date.min=period.startDay||MIN_DAY;
     date.max=period.endDay||MAX_DAY;
     if(date.value && (date.value<date.min || date.value>date.max))date.value='';
     update();
-  };
+  }
+  function updateDate(node){
+    if(node)node.querySelector('.tw-date').innerHTML=timelineDate(node.dataset.day,node.previousElementSibling?.dataset.day);
+  }
+  function updateEntry(entry,taskId){
+    const feed=content.querySelector('#tw-feed'), stream=feed.querySelector('.tw-stream');
+    if(!stream){update();return;}
+    const old=stream.querySelector('[data-key="'+CSS.escape(entry.id)+'"]')?.closest('.tw-node');
+    const visible=sources.has(taskId) && (!sub?.value || descendants(ctx.state.tasks,sub.value).has(taskId))
+      && matchesTimelineDay(entry,period,date.value) && (!keyOnly || entry.is_key);
+    if(visible && old?.dataset.day===entry.day && old.dataset.created===entry.created_at){
+      old.outerHTML=timelineNode(ctx,entry,timelineDate(entry.day,old.previousElementSibling?.dataset.day),sources.get(taskId));
+      return;
+    }
+    if(old){
+      const next=old.nextElementSibling;
+      old.remove();
+      updateDate(next);
+    }
+    if(!visible){
+      if(!stream.childElementCount)update();
+      return;
+    }
+    // Only the saved row and its date neighbours can change, even on long timelines.
+    let next=stream.firstElementChild;
+    while(next && (next.dataset.day>entry.day ||
+      (next.dataset.day===entry.day && next.dataset.created>=entry.created_at)))next=next.nextElementSibling;
+    const previous=next?next.previousElementSibling:stream.lastElementChild;
+    const html=timelineNode(ctx,entry,timelineDate(entry.day,previous?.dataset.day),sources.get(taskId));
+    if(next)next.insertAdjacentHTML('beforebegin',html);
+    else stream.insertAdjacentHTML('beforeend',html);
+    updateDate(next);
+  }
+  return {setPeriod,updateEntry};
 }
