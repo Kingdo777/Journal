@@ -2,6 +2,7 @@
 import argparse
 import errno
 import hashlib
+from ipaddress import ip_address
 from contextlib import closing, contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,6 +55,11 @@ def data_directory(root, override=None):
     if any(db.stat().st_size for db in portable.glob("personal.sqlite3*")):
         raise SystemExit(f"共享目录中已有数据库，请在原环境使用 {portable}，或关闭服务后将整个数据目录复制到本机磁盘并用 --data-dir 指定。")
     return local
+
+
+def update_install_root():
+    install = os.environ.get("WORKJOURNAL_INSTALL_ROOT")
+    return Path(install) if os.name == "nt" and install else None
 
 
 def connection():
@@ -153,6 +159,28 @@ class Request(BaseHTTPRequestHandler):
             raise ValueError("提交的文件或内容超出大小限制")
         return self.rfile.read(length)
 
+    def app_updates(self, check=False):
+        root = update_install_root()
+        if not root:
+            if check:
+                return self.respond(409, {"error": "此启动方式不支持 Windows 应用更新"})
+            return self.respond(200, {"enabled": False, "can_check": False})
+        from journal_update import check_for_update, get_update_status
+        port = self.server.server_port
+        local = (ip_address(self.client_address[0]).is_loopback and
+                 self.headers["Host"].lower() in {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"})
+        result = None
+        if check:
+            if not local or self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
+                return self.respond(403, {"error": "请从本机工作手记检查更新"})
+            if self.headers.get_content_type() != "application/json":
+                return self.respond(415, {"error": "请求格式应为 JSON"})
+            if json.loads(self.get_body(1024)) != {}:
+                raise ValueError("检查更新无需参数")
+            result = check_for_update(root)
+        status = get_update_status(root, ROOT, last_check=result)
+        self.respond(200, {**status, "can_check": local})
+
     def do_GET(self):
         if not self.valid_host():
             return self.respond(403, {"error": "请使用工作手记服务器的地址和端口访问"})
@@ -161,11 +189,7 @@ class Request(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self.respond(200, {"app": "work-journal", "today": domain._today().isoformat(), "version": "1.0"})
         if path == "/api/update-status":
-            install = os.environ.get("WORKJOURNAL_INSTALL_ROOT")
-            if os.name != "nt" or not install:
-                return self.respond(200, {"enabled": False})
-            from journal_update import get_update_status
-            return self.respond(200, get_update_status(Path(install), ROOT))
+            return self.app_updates()
         if path.startswith("/files/"):
             if parse_qs(parts.query).get("space", ["personal"])[0] != "personal":
                 return self.respond(404, {"error": "附件不存在"})
@@ -195,6 +219,8 @@ class Request(BaseHTTPRequestHandler):
             # A stale example tab must not write to the journal after an upgrade.
             if self.headers.get("X-Workspace", "personal") != "personal":
                 return self.respond(409, {"error": "请刷新工作手记后重试"})
+            if parts.path == "/api/update-check":
+                return self.app_updates(check=True)
             with closing(connection()) as db:
                 if parts.path == "/api/upload":
                     name = parse_qs(parts.query).get("name", [""])[0].replace("\\", "/").split("/")[-1]

@@ -85,7 +85,20 @@ def start_service(data):
         raise RuntimeError(line.removeprefix("ERROR ") or "本地服务启动失败。")
 
 
-def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False):
+def desktop_update_message(install):
+    from journal_update import check_for_update, get_update_status
+    check = check_for_update(install)
+    view = get_update_status(install, server.ROOT, last_check=check)
+    if view["status"] == "error":
+        return view["message"]
+    if view["status"] == "busy":
+        return "正在后台检查桌面更新。"
+    if view["pending"]:
+        return f"桌面版本 {view['pending']} 已就绪，关闭所有工作手记窗口后重新打开即可更新。"
+    return "桌面应用已是最新版本。"
+
+
+def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False, update_control=False):
     key = service_key(data)
     with ExitStack() as resources:
         resources.enter_context(handle(create_event(None, True, False, key + "-client")))
@@ -97,19 +110,26 @@ def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False)
                 external = reuse_website and existing_website()
                 if not external:
                     start_service(data)
-        if external and os.environ.get("WORKJOURNAL_INSTALL_ROOT"):
+        install = server.update_install_root() if external else None
+        if install:
             # Independent websites (including Docker) do not check for desktop updates.
             from windows_launcher import start_update_checks
-            start_update_checks(Path(os.environ["WORKJOURNAL_INSTALL_ROOT"]))
+            start_update_checks(install)
         closed = Event()
         if desktop_parent is not None:
+            native_updates = update_control and install and (install / "journal-install.json").is_file()
             def read_until_closed():
                 try:
-                    sys.stdin.buffer.read()
+                    if native_updates:
+                        for line in sys.stdin.buffer:
+                            if line.rstrip(b"\r\n") == b"CHECK":
+                                print("UPDATE " + desktop_update_message(install), flush=True)
+                    else:
+                        sys.stdin.buffer.read()
                 finally:
                     closed.set()
+            print(("EXTERNAL " if native_updates else "READY ") + address(), flush=True)
             Thread(target=read_until_closed, daemon=True).start()
-            print("READY " + address(), flush=True)
         else:
             print(f"本机访问  {address()}\n数据目录  {data}\n按 Ctrl+C 停止网站模式。", flush=True)
             if browser:
@@ -130,6 +150,7 @@ def main():
     parser.add_argument("--data-dir", type=Path)
     if mode == "desktop":
         parser.add_argument("--parent", type=int, required=True)
+        parser.add_argument("--update-control", action="store_true")
     elif mode != "serve":
         parser.error("未知的启动模式")
     args = parser.parse_args()
@@ -138,7 +159,7 @@ def main():
     if mode == "serve":
         serve(data, service_key(data))
     else:
-        run_client(data, desktop_parent=args.parent, reuse_website=not override)
+        run_client(data, desktop_parent=args.parent, reuse_website=not override, update_control=args.update_control)
 
 
 if __name__ == "__main__":

@@ -91,6 +91,8 @@ class AppUpdates(unittest.TestCase):
                 self.assertFalse((self.state / "versions/3").exists())
                 self.assertEqual(self.record.read_bytes(), b"keep these records")
         self.assertEqual(json.loads((self.state / "status.json").read_text(encoding="utf-8"))["status"], "error")
+        status = updates.get_update_status(self.root, self.root)
+        self.assertEqual((status["status"], status["pending"]), ("error", 2))
         with github(3, self.payload):
             self.assertEqual(self.check()["status"], "ready")
 
@@ -108,12 +110,19 @@ class AppUpdates(unittest.TestCase):
             try:
                 self.assertTrue(started.wait(5))
                 self.assertEqual(self.check()["status"], "busy")
+                self.assertEqual(updates.get_update_status(self.root, self.root)["status"], "busy")
                 self.assertFalse((self.state / "current").exists())
                 self.assertFalse((self.state / "versions/7").exists())
             finally:
                 resume.set()
                 worker.join(5)
         self.assertEqual(result[0]["status"], "ready")
+
+    def test_crashed_worker_does_not_leave_check_permanently_busy(self):
+        self.state.mkdir()
+        (self.state / "status.json").write_text('{"status":"busy"}')
+        (self.state / "update.lock").touch()
+        self.assertEqual(updates.get_update_status(self.root, self.root)["status"], "idle")
 
     def test_redirect_never_sends_token_to_asset_storage(self):
         req = Request(updates.REPO_API + "/releases/assets/19")

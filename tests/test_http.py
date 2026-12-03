@@ -36,7 +36,7 @@ class MemoryTransport:
 
 
 def http(method, url, body=None, content_type="application/json", legacy_workspace=None, *,
-         host="127.0.0.1:3002", origin=None, interface="127.0.0.1"):
+         host="127.0.0.1:3002", origin=None, interface="127.0.0.1", peer="127.0.0.1"):
     if isinstance(body, dict):
         body = json.dumps(body, ensure_ascii=False).encode()
     body = body or b""
@@ -45,7 +45,7 @@ def http(method, url, body=None, content_type="application/json", legacy_workspa
     headers = (f"{method} {url} HTTP/1.1\r\nHost: {host}\r\n{origin_header}{workspace_header}"
                f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n")
     wire = MemoryTransport(headers.encode("ascii") + body, interface)
-    server.Request(wire, ("127.0.0.1", 12345), SimpleNamespace(server_port=3002, server_name="journal.test"))
+    server.Request(wire, (peer, 12345), SimpleNamespace(server_port=3002, server_name="journal.test"))
     head, value = bytes(wire.outgoing).split(b"\r\n\r\n", 1)
     if b"Content-Type: application/json" in head:
         value = json.loads(value)
@@ -66,6 +66,43 @@ class HttpIntegrationTests(unittest.TestCase):
 
     def add_model(self, name="local"):
         return self.call("model.save", {"name":name, "model":name, "base_url":"http://localhost/v1"})["profile"]["id"]
+
+    def test_manual_update_is_local_and_independent_of_journal_database(self):
+        root = Path(self.temp.name)
+        origin = "http://127.0.0.1:3002"
+        self.enterContext(patch.object(server, "ROOT", root))
+        self.enterContext(patch.object(server, "connection", side_effect=AssertionError("update opened database")))
+        check = self.enterContext(patch("journal_update.check_for_update"))
+        with patch.object(server, "update_install_root", return_value=None):
+            self.assertEqual(http("GET", "/api/update-status")[1], {"enabled":False, "can_check":False})
+            self.assertEqual(http("POST", "/api/update-check", {}, origin=origin)[0], 409)
+
+        self.enterContext(patch.object(server, "update_install_root", return_value=root))
+        (root / "journal-install.json").write_text('{"build":1,"edition":"lite"}')
+        self.assertTrue(http("GET", "/api/update-status")[1]["can_check"])
+        self.assertFalse(http("GET", "/api/update-status", peer="192.168.1.27")[1]["can_check"])
+        for options in ({}, {"origin":"https://other.invalid"}, {"origin":origin,"peer":"192.168.1.27"},
+                        {"origin":"http://journal.test:3002","host":"journal.test:3002"}):
+            self.assertEqual(http("POST", "/api/update-check", {}, **options)[0], 403)
+        self.assertEqual(http("POST", "/api/update-check", {}, "text/plain", origin=origin)[0], 415)
+        self.assertEqual(http("POST", "/api/update-check", {"path":"external"}, origin=origin)[0], 400)
+        check.assert_not_called()
+        for outcome in ({"status":"busy"}, {"status":"current", "build":1},
+                        {"status":"error", "message":"无法连接更新服务"}):
+            check.return_value = outcome
+            code, view = http("POST", "/api/update-check", {}, origin=origin)
+            self.assertEqual((code, view["running"], view["status"], view["pending"]), (200, 1, outcome["status"], None))
+            self.assertEqual(view.get("message"), outcome.get("message"))
+            check.assert_called_with(root)
+        state = root / ".journal-updates"
+        staged = state / "versions/2"
+        staged.mkdir(parents=True)
+        (staged / "server.py").touch()
+        (state / "current").write_text("2")
+        check.return_value = {"status":"current", "build":2}
+        self.assertEqual(http("POST", "/api/update-check", {}, origin=origin)[1],
+                         {"enabled":True, "can_check":True, "running":1, "pending":2, "status":"ready"})
+        self.assertFalse((root/"personal.sqlite3").exists())
 
     def test_task_library_plan_calendar_matches_future_week_previews(self):
         self.enterContext(patch.object(server.domain, "_today", return_value=date(2036, 12, 1)))

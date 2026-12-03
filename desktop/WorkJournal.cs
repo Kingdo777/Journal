@@ -93,7 +93,7 @@ internal sealed class WorkJournal : Form
     {
         var start = new ProcessStartInfo {
             FileName = Path.Combine(InstallRoot(), "runtime", "pythonw.exe"),
-            Arguments = "-B windows_host.py desktop --parent " + Process.GetCurrentProcess().Id + DataArgument(dataDirectory),
+            Arguments = "-B windows_host.py desktop --update-control --parent " + Process.GetCurrentProcess().Id + DataArgument(dataDirectory),
             WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true,
@@ -167,7 +167,8 @@ internal sealed class WorkJournal : Form
             helper = StartHelper();
             string response = await helper.StandardOutput.ReadLineAsync();
             if (closing) return;
-            home = ReadServiceAddress(response);
+            bool external = response != null && response.StartsWith("EXTERNAL ", StringComparison.Ordinal);
+            home = ReadServiceAddress(response, external);
 
             helper.SynchronizingObject = this;
             helper.Exited += (sender, ev) => Fail("本地服务意外退出，请重新打开工作手记。");
@@ -175,6 +176,7 @@ internal sealed class WorkJournal : Form
             status.Text = "正在打开工作手记…";
             var browser = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(browser);
+            if (external) AddDesktopUpdateButton();
             status.BringToFront();
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                           "WorkJournal", "WebView2");
@@ -208,13 +210,48 @@ internal sealed class WorkJournal : Form
         }
     }
 
-    private static Uri ReadServiceAddress(string response)
+    private void AddDesktopUpdateButton()
+    {
+        var strip = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, TabStop = true };
+        var button = new ToolStripButton("检查桌面更新") { Alignment = ToolStripItemAlignment.Right };
+        button.Click += async (sender, ev) => {
+            button.Enabled = false;
+            button.Text = "正在检查桌面更新…";
+            try
+            {
+                byte[] command = Encoding.ASCII.GetBytes("CHECK\n");
+                Stream pipe = helper.StandardInput.BaseStream;
+                pipe.Write(command, 0, command.Length);
+                pipe.Flush();
+                string reply = await helper.StandardOutput.ReadLineAsync();
+                if (closing) return;
+                string message = reply != null && reply.StartsWith("UPDATE ", StringComparison.Ordinal)
+                    ? reply.Substring(7) : "未收到桌面更新结果，请重试。";
+                MessageBox.Show(this, message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception)
+            {
+                if (!closing)
+                    MessageBox.Show(this, "无法取得桌面更新结果。", AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                if (!closing) { button.Enabled = true; button.Text = "检查桌面更新"; }
+            }
+        };
+        strip.Items.Add(button);
+        Controls.Add(strip);
+        strip.SendToBack();
+    }
+
+    private static Uri ReadServiceAddress(string response, bool external)
     {
         if (response != null && response.StartsWith("ERROR ", StringComparison.Ordinal))
             throw new InvalidOperationException(response.Substring(6));
-        if (response == null || !response.StartsWith("READY ", StringComparison.Ordinal))
+        string prefix = external ? "EXTERNAL " : "READY ";
+        if (response == null || !response.StartsWith(prefix, StringComparison.Ordinal))
             throw new InvalidOperationException("本地服务启动失败，未收到就绪通知。");
-        string address = response.Substring(6);
+        string address = response.Substring(prefix.Length);
         Uri url;
         if (Uri.TryCreate(address, UriKind.Absolute, out url) && url.Port > 0)
         {

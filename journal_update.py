@@ -160,9 +160,9 @@ def unpack_app(archive, dest):
 
 
 @contextmanager
-def update_lock(state):
+def update_lock(state, *, create=True):
     """OS-owned byte/file lock, automatically released on process exit."""
-    with (state / "update.lock").open("a+b") as lock:
+    with (state / "update.lock").open("a+b" if create else "r+b") as lock:
         if os.name == "nt":
             import msvcrt
             lock.seek(0)
@@ -221,7 +221,20 @@ def active_build(state, base):
     return max(base, parse_build(current.read_text(encoding="ascii").strip()))
 
 
-def get_update_status(root, running_directory):
+def saved_check(state):
+    try:
+        status = json.loads((state / "status.json").read_text(encoding="utf-8"))
+        if status.get("status") == "busy":
+            # Ignore an interrupted check once its process no longer owns the lock.
+            with update_lock(state, create=False) as available:
+                if available:
+                    return {}
+        return status
+    except FileNotFoundError:
+        return {}
+
+
+def get_update_status(root, running_directory, *, last_check=None):
     """Read the running service version and staged update without contacting the channel."""
     result = {"enabled": True, "running": 0, "pending": None, "status": "idle"}
     try:
@@ -240,15 +253,16 @@ def get_update_status(root, running_directory):
             if not (state / "versions" / str(active) / "server.py").is_file():
                 raise UpdateError("已暂存的版本文件不完整。")
             result.update(status="ready", pending=active)
-        elif (state / "status.json").is_file():
-            status = json.loads((state / "status.json").read_text(encoding="utf-8"))
-            if status.get("status") == "error":
-                message = status.get("message")
-                if not isinstance(message, str) or len(message) > 200 or not message.isprintable():
-                    message = "上次更新检查失败。"
-                result.update(status="error", message=message)
-            elif status.get("status") in {"current", "ready"}:
-                result["status"] = "current"
+        status = saved_check(state) if last_check is None else last_check
+        if status.get("status") == "error":
+            message = status.get("message")
+            if not isinstance(message, str) or len(message) > 200 or not message.isprintable():
+                message = "上次更新检查失败。"
+            result.update(status="error", message=message)
+        elif status.get("status") == "busy":
+            result["status"] = "busy"
+        elif status.get("status") in {"current", "ready"} and result["pending"] is None:
+            result["status"] = "current"
     except UpdateError as exc:
         result.update(status="error", message=str(exc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
@@ -295,6 +309,7 @@ def check_for_update(root):
             if not acquired:
                 return {"status": "busy"}
             try:
+                atomic_text(state / "status.json", '{"status":"busy"}')
                 result = staged_update(root, state)
             except HTTPError as exc:
                 if exc.code in {401, 403, 404}:

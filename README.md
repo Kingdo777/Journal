@@ -32,7 +32,7 @@
 
 ## Windows x64 启动
 
-Windows 10 22H2 和 Windows 11 x64 可选以下发行包，完整解压到本机可写文件夹即可。两个包都包含 Python、SQLite 和同一套桌面与网站功能。
+Windows 10 22H2 和 Windows 11 x64 可从最新版本的 Assets 下载下列任一发行包，完整解压到本机可写文件夹即可。两个包都包含 Python、SQLite 和同一套桌面与网站功能。[GitHub Releases](https://github.com/Kingdo777/Journal/releases/latest)
 
 | 发行包 | 压缩大小 | 桌面窗口使用的引擎 |
 | --- | --- | --- |
@@ -59,13 +59,15 @@ py -3 build_windows.py release/WorkJournal-Windows-x64-offline.zip --webview2-ru
 
 ### Windows 自动更新
 
-启动 Windows 版后，工作手记会在后台检查更新，持续运行期间每六小时再检查一次。可以照常记录工作。在「设置」看到“新版本已就绪”时，关闭所有工作手记桌面窗口和网站启动终端，再从原入口打开即可。断网时仍可使用已安装的版本。
+在本机打开「设置」，点击「检查更新」可立即检查。发现新版后，程序会自动下载并校验应用更新包。看到版本已下载的提示后，关闭所有工作手记桌面窗口和网站启动终端，再从原入口打开即可使用新版。桌面窗口连接独立运行的网站时，可点击窗口顶部的「检查桌面更新」。
+
+平时照常使用即可。程序在启动后会自动检查，持续运行时每六小时再检查一次。下载期间可以继续记录工作，断网时也可以使用已安装的版本。
 
 更新来自项目的私有 GitHub 仓库。已通过 Git Credential Manager 登录且有该仓库读取权限的电脑可以直接更新。其他电脑可为当前用户设置环境变量 `WORKJOURNAL_UPDATE_TOKEN`，使用仅授权该仓库且具有 `Contents: read` 权限的 GitHub 令牌，重新打开工作手记后生效。更新状态和连接失败的原因可在「设置」查看。
 
-旧版用户只需关闭工作手记一次，把对应版本的 `WorkJournal-enable-updates-lite.zip` 或 `WorkJournal-enable-updates-offline.zip` 解压覆盖到原有 `WorkJournal.exe` 所在目录，然后重新打开。补丁适用于本项目之前发布的 Windows x64 便携包。工作记录、附件和模型配置沿用既有的数据目录。
+已启用自动更新的旧版会自动取得带「检查更新」按钮的版本。使用更早的 Windows x64 便携包时，请先关闭工作手记，将轻量版的 `WorkJournal-enable-updates-lite.zip` 或离线版的 `WorkJournal-enable-updates-offline.zip` 解压覆盖到原有 `WorkJournal.exe` 所在目录，然后重新打开。工作记录、附件和模型配置沿用既有的数据目录。[下载一次性补丁](https://github.com/Kingdo777/Journal/releases/tag/journal-v47033549175)
 
-推送到 `main` 后，GitHub Actions 会在 Windows 上运行测试，通过后发布 `journal-v<构建编号>`。轻量版和完整离线版共用同一个应用更新包。它包含桌面程序、服务端和网页资源，复用本机的 Python 和 WebView2。客户端核对 GitHub 发布的 SHA-256 校验值后，把新版本放到安装目录的 `.journal-updates` 中。
+每次推送到 `main` 后，GitHub Actions 会在 Windows 上测试并构建发行包。通过后，每个版本都有独立的 Release 页面、变更说明、轻量版、完整离线版及 `WorkJournal-app-update.zip`。两种 Windows 版本自动更新时共用这个小包，其中包含桌面程序、服务端和网页资源。客户端核对 GitHub 发布的 SHA-256 后，将应用安装到 `.journal-updates`，复用已有的 Python 和 WebView2。构建离线版所用的微软 CAB 下载地址由仓库 Actions 变量 `WEBVIEW2_CAB_URL` 配置，并按 `build_windows.py` 中锁定的版本和哈希校验。[所有版本](https://github.com/Kingdo777/Journal/releases)
 
 ## 开始使用
 

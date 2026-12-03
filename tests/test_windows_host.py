@@ -13,6 +13,7 @@ import tempfile
 from threading import Thread
 import time
 import unittest
+from unittest.mock import patch
 from urllib.request import ProxyHandler, Request, build_opener
 
 
@@ -199,6 +200,36 @@ class WindowsHostTests(unittest.TestCase):
         self.assertIsNone(website.poll())
         self.assertTrue((self.data / "personal.sqlite3").is_file())
         self.assertFalse((self.app / "data" / "personal.sqlite3").exists())
+
+    def test_external_packaged_desktop_has_a_private_update_control(self):
+        website, _ = self.start(self.app / "server.py", "--data-dir", self.data)
+        args = (self.app / "windows_host.py", "desktop", "--parent", str(os.getpid()), "--update-control")
+        source, ready = self.start(*args)
+        self.assertEqual(ready, "READY " + self.url)
+        source.stdin.close()
+        self.assertEqual(source.wait(timeout=10), 0)
+
+        (self.app / "journal-install.json").write_text('{"build":1,"edition":"lite"}')
+        with (self.app / "journal_update.py").open("a", encoding="utf-8") as updater:
+            updater.write("\ngithub_token = lambda: None\nrelease_info = lambda token: (1, [])\n")
+        with patch.dict(os.environ, {"WORKJOURNAL_INSTALL_ROOT": str(self.app)}):
+            desktop, ready = self.start(*args)
+        self.assertEqual(ready, "EXTERNAL " + self.url)
+        status = self.app / ".journal-updates/status.json"
+        deadline = time.monotonic() + 5
+        while not status.exists() or json.loads(status.read_text(encoding="utf-8")).get("status") != "current":
+            if time.monotonic() >= deadline:
+                self.fail("automatic update did not finish")
+            time.sleep(.05)
+        desktop.stdin.write("CHECK\n")
+        desktop.stdin.flush()
+        reply = Queue()
+        Thread(target=lambda: reply.put(desktop.stdout.readline().strip()), daemon=True).start()
+        self.assertEqual(reply.get(timeout=5), "UPDATE 桌面应用已是最新版本。")
+        desktop.stdin.close()
+        self.assertEqual(desktop.wait(timeout=10), 0)
+        self.assertIsNone(website.poll())
+        self.assertFalse((self.app / "data").exists())
 
     def test_default_desktop_rejects_an_unrelated_http_service(self):
         class UnrelatedService(BaseHTTPRequestHandler):

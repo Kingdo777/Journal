@@ -793,7 +793,11 @@ export function renderSettings(ctx) {
   }
   const tabs=[['models','模型连接'],['preferences','助手提示词']];
   if(showCodexCollection)tabs.push(['collector','Codex 取材']);
-  return '<div class="wa-settings" id="wa-settings"><header class="wa-page-head"><h1>设置</h1><p class="wa-update-status" data-update-status aria-live="polite" hidden></p></header><nav class="wa-tabs" aria-label="设置分类">'+
+  return '<div class="wa-settings" id="wa-settings"><header class="wa-page-head"><h1>设置</h1>'+
+    '<div class="wa-updates" data-update-controls hidden><p data-update-status role="status"></p>'+
+    '<div class="wa-update-actions"><button type="button" class="btn" data-check-update>检查更新</button>'+
+    '<a class="wa-link" href="https://github.com/Kingdo777/Journal/releases" target="_blank" rel="noopener noreferrer">版本记录</a></div></div></header>'+
+    '<nav class="wa-tabs" aria-label="设置分类">'+
     tabs.map(([id,label])=>'<button type="button" data-wa-tab="'+id+'" class="'+(settingsUI.tab===id?'active':'')+'">'+label+'</button>').join('')+
     '</nav><div class="wa-settings-body">'+({models:modelsHTML,preferences:prefsHTML,collector:collectorHTML}[settingsUI.tab])(ctx)+'</div></div>';
 }
@@ -814,7 +818,7 @@ export function bindSettings(ctx) {
   const root=document.getElementById('wa-settings');
   if (!root || root.dataset.bound) return;
   root.dataset.bound='1';
-  refreshUpdateStatus(root.querySelector('[data-update-status]'));
+  bindUpdateControls(root.querySelector('[data-update-controls]'), ctx);
   root.addEventListener('click',async e=>{
     const b=e.target.closest('button');
     if(!b) return;
@@ -854,23 +858,58 @@ export function bindSettings(ctx) {
   });
 }
 
-async function refreshUpdateStatus(output) {
-  if (!output.isConnected) return;
-  try {
-    const response = await fetch('/api/update-status', {cache:'no-store'});
-    if (!response.ok) return;
-    const update = await response.json();
-    if (!update.enabled || !output.isConnected) return;
+let lastUpdateStatus = null;
+let manualUpdateCheck = null;
+
+async function readUpdateStatus() {
+  const response = await fetch('/api/update-status', {cache:'no-store'});
+  if (!response.ok) throw new Error('暂时无法读取更新状态');
+  return response.json();
+}
+
+function bindUpdateControls(panel, ctx) {
+  const output = panel.querySelector('[data-update-status]');
+  const button = panel.querySelector('[data-check-update]');
+  let revision = 0, timer;
+
+  function display(update) {
+    panel.hidden = !update?.enabled;
+    if (panel.hidden) return;
+    const busy = Boolean(manualUpdateCheck) || update.status === 'busy';
+    button.hidden = !update.can_check;
+    button.disabled = busy;
     let note = '已启用自动更新';
-    if (update.pending > update.running) {
-      note = '新版本已就绪，关闭所有工作手记窗口和网站启动终端，再打开即可更新。';
-    } else if (update.status === 'error') {
-      note = update.message || '暂时无法检查更新';
-    } else if (update.status === 'current' || update.status === 'ready') {
-      note = '已是最新版本';
-    }
+    if (busy) note = '正在检查并下载可用更新…';
+    else if (update.status === 'error') note = update.message || '暂时无法检查更新';
+    else if (update.pending > update.running) {
+      note = '版本 ' + update.pending + ' 已下载，关闭所有工作手记窗口和网站启动终端，再打开即可更新。';
+    } else if (update.status === 'current' || update.status === 'ready') note = '已是最新版本';
     output.textContent = (update.running ? '版本 ' + update.running : '初始版本') + ' · ' + note;
-    output.hidden = false;
-  } catch { /* A disconnected service cannot report its update status. */ }
-  if (output.isConnected) setTimeout(() => refreshUpdateStatus(output), 15000);
+  }
+
+  async function refresh(manual = false) {
+    if (!panel.isConnected) return;
+    clearTimeout(timer);
+    const request = ++revision;
+    if (manual && !manualUpdateCheck) {
+      manualUpdateCheck = ctx.api('update-check').finally(() => { manualUpdateCheck = null; });
+    }
+    display(lastUpdateStatus);
+    let update;
+    try {
+      update = await (manualUpdateCheck || readUpdateStatus());
+    } catch (error) {
+      if (lastUpdateStatus?.enabled) {
+        update = {...lastUpdateStatus, status:'error', message: error instanceof TypeError ? '无法连接工作手记，请稍后重试。' : error.message};
+      }
+    }
+    if (request !== revision || !panel.isConnected) return;
+    if (update) lastUpdateStatus = update;
+    display(lastUpdateStatus);
+    if (lastUpdateStatus?.enabled !== false) {
+      timer = setTimeout(refresh, lastUpdateStatus?.status === 'busy' ? 1500 : 15000);
+    }
+  }
+  button.addEventListener('click', () => refresh(true));
+  refresh();
 }

@@ -14,7 +14,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      artifact-id: ${{ steps.payload.outputs.artifact-id }}
+      artifact-id: ${{ steps.bundles.outputs.artifact-id }}
     env:
       PYTHONUTF8: "1"
     steps:
@@ -26,35 +26,82 @@ jobs:
           python-version: "3.12"
       - name: Run Windows tests
         run: python -B -m unittest discover -s tests -v
-      - name: Build app update for both editions
-        run: python -B build_windows.py release/WorkJournal-app-update.zip --update-payload
-      - name: Verify the updater accepts this archive
+      - id: runtime
+        name: Identify the pinned WebView2 cabinet
+        run: python -B -c "from build_windows import FIXED_SHA256; print('digest=' + FIXED_SHA256)" >> $env:GITHUB_OUTPUT
+      - id: cabinet
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/webview2-fixed.cab
+          key: webview2-x64-${{ steps.runtime.outputs.digest }}
+      - name: Download the pinned Microsoft runtime
+        if: steps.cabinet.outputs.cache-hit != 'true'
+        env:
+          CAB_URL: ${{ vars.WEBVIEW2_CAB_URL }}
+        shell: bash
+        run: |
+          set -eu
+          case "$CAB_URL" in
+            https://*.dl.delivery.mp.microsoft.com/*) ;;
+            *) echo "Configure WEBVIEW2_CAB_URL with the official Microsoft Fixed Version CAB URL." >&2; exit 1 ;;
+          esac
+          echo "::add-mask::$CAB_URL"
+          curl --silent --show-error --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+            "$CAB_URL" --output "$RUNNER_TEMP/webview2-fixed.cab"
+      - name: Build and verify all three release assets
         shell: bash
         run: |
           python -B - <<'PY'
+          import json
+          import os
           from pathlib import Path
+          import subprocess
           from tempfile import TemporaryDirectory
+          from urllib.request import urlretrieve
+          from zipfile import ZipFile
+          from build_windows import WEBVIEW_URL, build
           from journal_update import unpack_app
+
+          release = Path("release").resolve()
+          scratch = Path(os.environ["RUNNER_TEMP"])
+          number = int(os.environ["GITHUB_RUN_ID"])
+          sdk, _ = urlretrieve(WEBVIEW_URL, scratch / "webview2-sdk.nupkg")
+          payload = release / "WorkJournal-app-update.zip"
+          build(payload, Path(sdk), None, update_payload=True)
           with TemporaryDirectory() as temp:
-              unpack_app(Path("release/WorkJournal-app-update.zip"), Path(temp))
+              unpack_app(payload, Path(temp))
+          for edition, cabinet in (("lite", None), ("offline", scratch / "webview2-fixed.cab")):
+              package = release / f"WorkJournal-Windows-x64-{edition}.zip"
+              build(package, Path(sdk), cabinet, build_number=number)
+              with ZipFile(package) as archive:
+                  assert not archive.testzip()
+                  assert json.loads(archive.read("journal-install.json")) == {"edition": edition, "build": number}
+                  assert {"WorkJournal.exe", "start-journal.cmd", "runtime/python.exe"} <= set(archive.namelist())
+                  assert ("runtime/webview2/msedgewebview2.exe" in archive.namelist()) == (edition == "offline")
+                  if edition == "lite":
+                      with TemporaryDirectory() as temp:
+                          archive.extractall(temp)
+                          subprocess.run([str(Path(temp) / "runtime/python.exe"), "-B", "-m", "unittest",
+                                          "discover", "-s", "tests", "-q"], cwd=temp, check=True)
           PY
-      - id: payload
+      - id: bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-update-${{ github.run_attempt }}
-          path: release/WorkJournal-app-update.zip
+          name: windows-release-${{ github.run_attempt }}
+          path: release/WorkJournal-*.zip
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: 1
 
   publish:
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     concurrency:
       group: windows-update-publication
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -67,39 +114,74 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          head_sha=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
-          if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
-            echo "A newer commit is already on main."
-            exit 0
-          fi
+          repo="repos/$GH_REPO"
           tag="journal-v$GITHUB_RUN_ID"
-          asset="WorkJournal-app-update.zip"
-          releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100")
-          newest=$(jq -r '[.[][] | select(.draft == false and .prerelease == false) | .tag_name |
-            capture("^journal-v(?<build>[0-9]+)$").build | tonumber] | max // 0' <<< "$releases")
-          if (( newest >= GITHUB_RUN_ID )); then
-            echo "This build or a newer one has already been published."
-            exit 0
+          releases=$(gh api --paginate --slurp "$repo/releases?per_page=100")
+          existing=$(jq -c --arg tag "$tag" '.[][] | select(.tag_name == $tag)' <<< "$releases")
+          if [[ -n "$existing" ]]; then
+            [[ "$(jq -r .target_commitish <<< "$existing")" == "$GITHUB_SHA" ]]
+            if [[ "$(jq -r .draft <<< "$existing")" == false ]]; then
+              echo "This release has already been published."
+              exit 0
+            fi
           fi
 
-          # A retry may resume this run's draft, but can never replace a published asset.
-          draft=$(jq -c --arg tag "$tag" '.[][] | select(.tag_name == $tag and .draft)' <<< "$releases")
-          stored=''
-          if [[ -z "$draft" ]]; then
-            release_id=$(gh api --method POST "repos/$GH_REPO/releases" -f tag_name="$tag" \
-              -f target_commitish="$GITHUB_SHA" -F draft=true -f name="Windows build $GITHUB_RUN_ID" \
-              -f body="App update for Windows desktop and website modes." --jq .id)
+          builds=$(jq -r '.[][] | select(.draft == false and .prerelease == false) | .tag_name |
+            capture("^journal-v(?<n>[0-9]+)$").n' <<< "$releases" | sort -n)
+          newest=$(tail -n 1 <<< "$builds")
+          previous=$(awk -v n="$GITHUB_RUN_ID" '$1 && $1 < n {last=$1} END {print last}' <<< "$builds")
+          latest=true
+          if (( ${newest:-0} > GITHUB_RUN_ID )); then latest=false; fi
+
+          asset_names=(WorkJournal-Windows-x64-lite.zip WorkJournal-Windows-x64-offline.zip WorkJournal-app-update.zip)
+          if [[ -z "$existing" ]]; then
+            web="https://github.com/$GH_REPO"
+            {
+              echo "## 本版变更"
+              echo
+              if [[ -n "$previous" ]]; then
+                range="journal-v$previous...$GITHUB_SHA"
+                gh api "$repo/compare/$range?per_page=20" --jq '.commits[] | "- " + (.commit.message | split("\n")[0])'
+                echo
+                echo "[查看完整变更]($web/compare/$range)"
+              else
+                gh api "$repo/commits/$GITHUB_SHA" --jq '"- " + (.commit.message | split("\n")[0])'
+              fi
+              echo
+              echo "## Windows 下载"
+              echo
+              echo "- [轻量版]($web/releases/download/$tag/${asset_names[0]}) 使用系统已安装的 WebView2。"
+              echo "- [完整离线版]($web/releases/download/$tag/${asset_names[1]}) 自带 WebView2。"
+              echo "- 已启用自动更新的用户可在工作手记「设置」中检查更新，程序会自动下载应用更新包。"
+              echo
+              echo "构建 $GITHUB_RUN_ID · [源代码 ${GITHUB_SHA:0:7}]($web/commit/$GITHUB_SHA)"
+            } > release-notes.md
+            release_id=$(gh api --method POST "$repo/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+              -F draft=true -f name="工作手记 · Windows $GITHUB_RUN_ID" -F body=@release-notes.md --jq .id)
           else
-            [[ "$(jq -r .target_commitish <<< "$draft")" == "$GITHUB_SHA" ]]
-            release_id=$(jq -r .id <<< "$draft")
-            stored=$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<< "$draft")
+            release_id=$(jq -r .id <<< "$existing")
           fi
           [[ "$release_id" =~ ^[0-9]+$ ]]
-          if [[ -z "$stored" ]]; then
+
+          for asset in "${asset_names[@]}"; do
+            digest="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+            old=$(jq -c --arg asset "$asset" '.assets[]? | select(.name == $asset)' <<< "$existing")
+            if [[ -n "$old" ]]; then
+              if [[ "$(jq -r .state <<< "$old")" == uploaded && "$(jq -r .digest <<< "$old")" == "$digest" ]]; then
+                continue
+              fi
+              # A rerun may rebuild different bytes, or an interrupted upload may leave a starter in this draft.
+              gh api --method DELETE "$repo/releases/assets/$(jq -r .id <<< "$old")"
+            fi
             stored=$(curl --silent --show-error --fail-with-body -H "Authorization: Bearer $GH_TOKEN" \
               -H 'Content-Type: application/zip' --data-binary "@$asset" \
-              "https://uploads.github.com/repos/$GH_REPO/releases/$release_id/assets?name=$asset" | jq -er .digest)
-          fi
-          digest="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
-          [[ "$stored" == "$digest" ]] || { echo "The uploaded update checksum does not match." >&2; exit 1; }
-          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false -f make_latest=true --jq .html_url
+              "https://uploads.github.com/$repo/releases/$release_id/assets?name=$asset" | jq -er .digest)
+            [[ "$stored" == "$digest" ]] || { echo "Checksum mismatch for $asset" >&2; exit 1; }
+          done
+          gh api --method PATCH "$repo/releases/$release_id" -F draft=false -f make_latest="$latest" --jq .html_url
+      - name: Remove the temporary Actions artifact
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
