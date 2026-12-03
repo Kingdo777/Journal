@@ -23,7 +23,7 @@ SKILL_DIR = Path(__file__).with_name("skills") / "work-journal"
 SYSTEM_PROMPT = (Path(__file__).with_name("system_prompt.txt").read_text(encoding="utf-8") +
                  "\n" + (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[-1].strip())
 API_REFERENCE = (SKILL_DIR / "references" / "api.md").read_text(encoding="utf-8")
-PROMPT_VERSION = "v2.3"
+PROMPT_VERSION = "v2.4"
 WORK_TZ = timezone(timedelta(hours=8))
 PERIODS = {"day": "日报", "week": "周报", "month": "月报", "year": "年报"}
 STATUS_NAMES = {"active": "进行中", "paused": "挂起", "dropped": "放弃", "done": "完成"}
@@ -331,10 +331,12 @@ def _context(state, day, task_id=None, entry_id=None, period="day"):
         raise ValueError("找不到当前进展，请刷新任务详情")
     start, end = reports.date_range(period, day.isoformat())
     entries = [e for e in entries if start.isoformat() <= e["day"] <= end.isoformat()]
-    labels = {e["plan_id"]: all_plans[e["plan_id"]]["title"] for e in entries}
+    by_task = {task["id"]: task for task in all_tasks}
+    plan_tasks = {entry["plan_id"]: all_plans[entry["plan_id"]]["task_id"] for entry in entries}
+    labels = {plan_id: operations.task_label(ident, by_task) for plan_id, ident in plan_tasks.items()}
     span = day.isoformat() if start == end else f"{start.isoformat()} 至 {end.isoformat()}"
     return {"tasks": tasks, "plans": plans, "entries": entries, "selected": selected,
-            "day": day.isoformat(), "span": span, "plan_labels": labels}
+            "day": day.isoformat(), "span": span, "plan_labels": labels, "plan_tasks": plan_tasks}
 
 
 def _response(mode, intent, reply, drafts=None, **other):
@@ -342,13 +344,11 @@ def _response(mode, intent, reply, drafts=None, **other):
             "drafts": drafts or [], **other}
 
 
-def _query_text(ctx):
-    labels = ctx.get("plan_labels", {p["id"]: p["title"] for p in ctx["plans"]})
-    prefix_date = ctx.get("span", ctx["day"]) != ctx["day"]
-    rows = [("• " + (item["day"] + " " if prefix_date else "")
-             + f"{item['title']}（{labels.get(item['plan_id'], '当周进展')}）")
-            + (f"\n  {item['detail']}" if item.get("detail") else "") for item in ctx["entries"]]
-    return f"{ctx.get('span', ctx['day'])} 的已确认进展\n" + ("\n".join(rows) if rows else "当前范围暂无已确认记录。")
+def _progress_response(mode, ctx, *, is_key=None):
+    entries = ctx["entries"] if is_key is None else [e for e in ctx["entries"] if e["is_key"] == is_key]
+    result = operations.progress_result(entries, ctx.get("plan_labels", {}), ctx.get("plan_tasks", {}),
+                                        span=ctx.get("span", ctx["day"]), is_key=is_key)
+    return _response(mode, "query", **result)
 
 
 def _period_request(message):
@@ -382,10 +382,10 @@ def _query_period(message):
 
 def _pending_text(drafts):
     if not drafts:
-        return "尚未提取到可记录的实际工作，可以补充已做事项。"
+        return "这次具体做了什么？一句话说说进展就行。"
     if any(not d["plan_id"] for d in drafts):
-        return "已起草。请为待归类的进展选择工作当周的一项任务，再确认记入日报。"
-    return f"已整理 {len(drafts)} 条草稿，确认后记入日报。还有需要补充的吗？"
+        return "草稿整理好了。请给待归类的进展选一下所属任务。"
+    return f"整理好了，共 {len(drafts)} 条进展。确认后就会记入日报。"
 
 
 _OUTPUT_RULES = """
@@ -406,6 +406,81 @@ def _slim(rows, fields):
     return [{key: row.get(key) for key in fields} for row in rows]
 
 
+def _history_references(db, history, state, ctx):
+    """Reconnect numbered chat results to records that still exist in the current scope."""
+    if not isinstance(history, list):
+        return []
+    lists = [(position, item["references"][:20]) for position, item in enumerate(history[-10:], 1)
+             if isinstance(item, dict) and item.get("role") == "assistant" and isinstance(item.get("references"), list)]
+    if not lists:
+        return []
+    tasks = {t["id"]: t for t in ctx["tasks"]}
+    plans = {p["id"]: p for p in state["plans"] if p["task_id"] in tasks}
+    entries = {e["id"]: e for e in state["entries"] if e["plan_id"] in plans}
+    public_data = {"report": ("report_archive", "title"), "model": ("llm_profiles", "name"),
+                   "collector": ("codex_candidates", "title")}
+    result = []
+    for position, refs in lists:
+        items = []
+        for number, ref in enumerate(refs, 1):
+            if not isinstance(ref, dict) or not isinstance(ref.get("id"), str):
+                continue
+            kind, ident = ref.get("type"), ref["id"]
+            if not isinstance(kind, str) or len(ident) > 256:
+                continue
+            if kind == "task" and ident in tasks:
+                row = {key: tasks[ident][key] for key in ("title", "parent_id")}
+            elif kind == "plan":
+                plan = plans.get(ident)
+                if not plan and isinstance(ref.get("task_id"), str) and ref["task_id"] in tasks:
+                    # A previous list can refer to a recurring preview in another week.
+                    try:
+                        week = _monday(domain.work_date(ref.get("week"), week_key=True))
+                    except ValueError:
+                        continue
+                    plan = domain._projection(db, week, ref["task_id"]).get(ident)
+                if not plan:
+                    continue
+                row = {"title": tasks[plan["task_id"]]["title"], "task_id": plan["task_id"], "week": plan["week"]}
+            elif kind == "entry" and ident in entries:
+                row = {key: entries[ident][key] for key in ("title", "plan_id", "day")}
+                row["task_id"] = plans[row["plan_id"]]["task_id"]
+            elif kind in public_data:
+                table, title = public_data[kind]
+                record = db.execute(f"SELECT {title} FROM {table} WHERE id=?", (ident,)).fetchone()
+                if not record:
+                    continue
+                row = {"title": record[0]}
+            else:
+                continue
+            items.append({"序号": number, "type": kind, "id": ident, **row})
+        if items:
+            result.append({"消息序号": position, "条目": items})
+    return result
+
+
+def _clarification_text(question, ctx):
+    """Use record names if a model quotes one of its internal references in a question."""
+    tasks = {task["id"]: task for task in ctx["tasks"]}
+    records = [*ctx["tasks"], *ctx["plans"], *ctx["entries"]]
+    if ctx.get("selected"):
+        records.append(ctx["selected"])
+    for group in ctx.get("history_references", []):
+        records.extend(group["条目"])
+    labels = {}
+    for row in records:
+        ident = row["id"]
+        if ident in question:
+            task_id = row.get("task_id") if "week" in row else ident
+            labels[ident] = operations.task_label(task_id, tasks) if task_id in tasks else row["title"]
+    if labels:
+        ids = "|".join(re.escape(key) for key in sorted(labels, key=len, reverse=True))
+        label = r"(?:(?i:task_id|plan_id|entry_id|ID)\s*[:：=]?\s*)?"
+        pattern = r"(?<![a-zA-Z0-9_-])" + label + "(" + ids + r")(?![a-zA-Z0-9_-])"
+        question = re.sub(pattern, lambda m: labels[m[1]], question)
+    return question
+
+
 def _model_message(profile, message, ctx, prefs, history, capture=False, interactive=False, repair_child_plan=False):
     state = {"工作日期": ctx["day"], "当前任务": ctx.get("task_id", ""),
              "任务": _slim(ctx["tasks"], ("id", "title", "kind", "status", "parent_id", "due", "pinned")),
@@ -421,6 +496,8 @@ def _model_message(profile, message, ctx, prefs, history, capture=False, interac
     system = SYSTEM_PROMPT + "\n" + _OUTPUT_RULES
     if interactive:
         state["当周每日标记"] = ctx.get("day_marks", [])
+        if ctx.get("history_references"):
+            state["最近清单引用"] = ctx["history_references"]
         selected_task = next((task for task in ctx["tasks"] if task["id"] == ctx.get("task_id")), None)
         if selected_task:
             state["当前任务详情"] = selected_task["detail"]
@@ -430,6 +507,8 @@ def _model_message(profile, message, ctx, prefs, history, capture=False, interac
                    "\n仅输出一个 JSON 对象。读取数据和变更采用 "
                    '{"intent":"operation","action":"动作名","params":{}}。'
                    "结合最近对话理解口语、简称和代词。用户换个说法或省略任务名称时，先从上文定位对象和日期；"
+                   "最近清单引用中的序号对应当时显示的顺序，查询或修改时从对应条目取所需标识。"
+                   "向用户确认时使用任务名称、父任务或日期。如果指代仍不明确，询问具体指哪一项。"
                    "仍有多个合理解释时用 clarify 追问。查某周安排使用 plan.list 并给出那一周的日期，"
                    "查任务属性或状态使用 task.list，筛选进展使用 entry.list。用户报告已完成工作，缺少任务时用 work.record "
                    "提出新建任务和登记进展。只有用户明确指完整任务已结束时才设置 complete_task。"
@@ -464,7 +543,7 @@ def _model_message(profile, message, ctx, prefs, history, capture=False, interac
     if not capture and result.get("intent") == "clarify":
         question = result.get("question")
         if isinstance(question, str) and 0 < len(question.strip()) <= 240:
-            return _response("model", "clarify", question.strip())
+            return _response("model", "clarify", _clarification_text(question.strip(), ctx))
     if interactive and result.get("intent") in ("operation", "navigate", "help"):
         return {k: result[k] for k in ("intent", "action", "params", "page") if k in result}
     return _normalize(result, ctx, capture)
@@ -473,7 +552,7 @@ def _model_message(profile, message, ctx, prefs, history, capture=False, interac
 def _normalize(result, ctx, capture):
     intent = result.get("intent")
     if intent == "query" and not capture:
-        return _response("model", "query", _query_text(ctx))
+        return _progress_response("model", ctx)
     if intent == "status" and not capture:
         change = result.get("status_change")
         if isinstance(change, dict):
@@ -739,12 +818,11 @@ def _chat(db, data, trial=False, capture=False, capture_profile=None):
     if standalone and re.fullmatch(
             r"(?:请|帮我)?(?:查看|看看|列出|查询)?(?:今天|昨天|本周|这周|上周|本月|上个月|今年|去年)"
             r"(?:的)?(?:有哪些|有什么)?关键进展(?:有哪些)?[。？?]?", message):
-        subset = [e for e in ctx["entries"] if e.get("is_key")]
-        return _response("local", "query", _query_text({**ctx, "entries":subset}))
+        return _progress_response("local", ctx, is_key=True)
     if standalone and re.fullmatch(
             r"(?:我(?:们)?)?(?:今天|昨天|本周|这周|上周|本月|上个月|今年|去年)?(?:我(?:们)?)?"
             r"(?:完成|做完)了?(?:哪些|什么|哪几项|多少项|几个)(?:工作|任务|事项)?[？?]?", message):
-        return _response("local", "query", _query_text(ctx))
+        return _progress_response("local", ctx)
     if not entry_id and content is None:
         route = intents.completed_work(message, ctx) if standalone else None
         if route:
@@ -757,6 +835,7 @@ def _chat(db, data, trial=False, capture=False, capture_profile=None):
             return _response(report["mode"], "report", report["text"], report=report)
 
     ctx["day_marks"] = domain.week_marks(db, day)
+    ctx["history_references"] = _history_references(db, history, state, ctx)
     result = _model_message(profile, message, ctx,
                             prefs["preferences"], history, interactive=True)
     proposed_write = (result.get("intent") in ("draft", "status") or

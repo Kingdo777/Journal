@@ -79,13 +79,17 @@ class OperationTests(unittest.TestCase):
         with patch.object(assistant_service, "_completion", return_value=json.dumps(request)):
             card = chat("把复核报表置顶")["operation"]
         query = '操作 task.list {"pinned":true}'
-        self.assertNotIn(task, chat(query)["reply"])
+        self.assertNotIn("复核报表", chat(query)["reply"])
         self.assertIn("复核报表", card["summary"])
         result = ops.execute(self.db, card["token"])
         self.assertEqual(ops.execute(self.db, card["token"]), result)
-        self.assertIn(task, chat(query)["reply"])
+        listing = chat(query)
+        self.assertIn("复核报表", listing["reply"])
+        self.assertIn("已置顶", listing["reply"])
+        self.assertNotIn(task, listing["reply"])
+        self.assertEqual([r["id"] for r in listing["references"]], [task])
         ops.execute(self.db, self.proposal("task.pin", id=task, pinned=False)["token"])
-        self.assertNotIn(task, chat(query)["reply"])
+        self.assertNotIn("复核报表", chat(query)["reply"])
 
     def test_pin_requires_root_in_chat_and_after_reparenting(self):
         root = domain.command(self.db, "task.save", {"title": "月报"})["id"]
@@ -95,7 +99,7 @@ class OperationTests(unittest.TestCase):
         move = self.proposal("task.save", id=task, parent_id=root)
         self.assertIn("取消置顶", move["summary"])
         ops.execute(self.db, move["token"])
-        self.assertNotIn(task, ops.prepare(self.db, "task.list", {"pinned": True})["reply"])
+        self.assertEqual(ops.prepare(self.db, "task.list", {"pinned": True})["references"], [])
 
         command = "操作 task.pin " + json.dumps({"id":task, "pinned":True})
         reply = assistant_service.dispatch(self.db, "assistant.chat", {"message":command})
@@ -113,13 +117,16 @@ class OperationTests(unittest.TestCase):
         self.assertIn("关键进展", card["summary"])
         record = ops.execute(self.db, card["token"])["result"]
         entry_id, task_id = record["entry_id"], record["task_id"]
-        self.assertIn(entry_id,chat("查看关键进展",task_id=task_id)["reply"])
+        matches = chat("查看关键进展", task_id=task_id)
+        self.assertIn("生产切换", matches["reply"])
+        self.assertNotIn(entry_id, matches["reply"])
+        self.assertEqual([r["id"] for r in matches["references"]], [entry_id])
 
         preview = chat("请修改任务「生产切换」在 "+self.day+" 的进展「生产切换」。\n原内容：已验证\n修改为：取消关键进展标记",
                        entry_id=entry_id,task_id=task_id)["operation"]
         self.assertEqual(preview["params"], {"id":entry_id, "is_key":False})
         ops.execute(self.db, preview["token"])
-        self.assertNotIn(entry_id, chat("查看关键进展",task_id=task_id)["reply"])
+        self.assertEqual(chat("查看关键进展", task_id=task_id)["references"], [])
         self.assertEqual(chat("把这条进展标为关键进展")["intent"], "clarify")
 
         legacy = self.proposal("entry.save",id=entry_id,detail="补充核对记录")
@@ -146,7 +153,9 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(state["plans"][0]["status"], "done")
         self.assertEqual([e["attachments"] for e in state["entries"]], [[{"id":"blob-id","name":"日志.txt"}]])
         self.assertIn("服务正常", ops.prepare(self.db, "report.get", {"day":self.day})["reply"])
-        self.assertIn(state["entries"][0]["id"], ops.prepare(self.db, "entry.list", {})["reply"])
+        listing = ops.prepare(self.db, "entry.list", {})
+        self.assertIn("运行检查完成", listing["reply"])
+        self.assertEqual([r["id"] for r in listing["references"]], [state["entries"][0]["id"]])
 
     def test_work_record_checks_only_its_task_and_projected_week(self):
         self.enterContext(patch.object(domain, "_today", return_value=date(2026, 12, 3)))
@@ -210,6 +219,30 @@ class OperationTests(unittest.TestCase):
         self.assertNotIn("整理评审材料", scoped)
         with patch.object(assistant_service, "_completion", return_value='{"intent":"out_of_scope"}'):
             self.assertEqual(ask("本周有哪些旅游计划？")["intent"], "out_of_scope")
+
+    def test_weekly_plan_shows_task_hierarchy_and_keeps_ids_in_display_order(self):
+        self.enterContext(patch.object(domain, "_today", return_value=date(2026, 12, 3)))
+        root = domain.command(self.db, "task.save", {"title": "发布工作手记"})["id"]
+        check = domain.command(self.db, "task.save", {"title": "联调", "parent_id": root, "due": "2026-12-04"})["id"]
+        build = domain.command(self.db, "task.save", {"title": "打包", "parent_id": root})["id"]
+        runtime = domain.command(self.db, "task.save", {"title": "核对运行时", "parent_id": build})["id"]
+        independent = domain.command(self.db, "task.save", {"title": "整理评审材料"})["id"]
+        plans = {task: domain.command(self.db, "plan.save", {"task_id":task, "week":"2026-11-30"})["id"]
+                 for task in (check, independent, runtime, build)}
+        domain.command(self.db, "task.status", {"id":build, "status":"done"})
+        result = ops.prepare(self.db, "plan.list", {"week":"2026-12-02"})
+        self.assertEqual(result["reply"].splitlines(), [
+            "这周（11月30日到12月6日）安排了 4 项任务。", "",
+            "「发布工作手记」下的任务", "   1. 联调（进行中，12月4日截止）",
+            "   2. 打包（完成）", "      3. 核对运行时（进行中）", "4. 整理评审材料（进行中）",
+        ])
+        order = [check, build, runtime, independent]
+        self.assertEqual([r["task_id"] for r in result["references"]], order)
+        self.assertEqual([r["id"] for r in result["references"]], [plans[task] for task in order])
+        empty = ops.prepare(self.db, "plan.list", {"week":"2026-11-23"})
+        self.assertIn("上周", empty["reply"])
+        self.assertIn("还没有安排任务", empty["reply"])
+        self.assertEqual(empty["references"], [])
 
     def test_parent_child_and_week_share_one_confirmation(self):
         card = self.proposal("plan.save", new_parent={"title":"系统解耦"}, new_task={"title":"模块迁移"},
@@ -287,13 +320,17 @@ class OperationTests(unittest.TestCase):
             FROM plans WHERE id=?""", (member["id"],))
         self.db.execute("UPDATE entries SET plan_id='old-plan-id' WHERE id=?", (entry,))
         answer = ops.prepare(self.db, "entry.list", {"plan_id":"old-plan-id"})
-        self.assertIn(entry, answer["reply"])
+        self.assertNotIn(entry, answer["reply"])
+        self.assertIn("验证", answer["reply"])
+        self.assertEqual([r["id"] for r in answer["references"]], [entry])
         self.assertIn("发布", answer["reply"])
         self.assertNotIn("旧标题", answer["reply"])
-        self.assertIn(member["id"], ops.prepare(self.db, "plan.list", {"id":"old-plan-id"})["reply"])
+        plan = ops.prepare(self.db, "plan.list", {"id":"old-plan-id"})
+        self.assertNotIn(member["id"], plan["reply"])
+        self.assertEqual([r["id"] for r in plan["references"]], [member["id"]])
         scoped = assistant_service.dispatch(self.db, "assistant.chat", {
             "message":'操作 entry.list {"plan_id":"old-plan-id"}', "day":self.day, "task_id":task})
-        self.assertIn(entry, scoped["reply"])
+        self.assertEqual([r["id"] for r in scoped["references"]], [entry])
 
     def test_old_plan_status_preview_cannot_change_task(self):
         task = domain.command(self.db, "task.save", {"title":"部署"})["id"]

@@ -163,7 +163,10 @@ class WorklogTests(unittest.TestCase):
             self.assertEqual((report["start"], report["end"]), (first, last))
             self.assertEqual([p["week"] for p in report["plans"]], [monday])
             self.assertEqual([e["day"] for e in report["entries"]], [day])
-            self.assertIn(plan, journal_operations.prepare(self.db, "plan.list", {"week": monday})["reply"])
+            listing = journal_operations.prepare(self.db, "plan.list", {"week": monday})
+            self.assertIn("开发日报", listing["reply"])
+            self.assertNotIn(plan, listing["reply"])
+            self.assertEqual([ref["id"] for ref in listing["references"]], [plan])
         self.task(kind="recurring", auto_plan=True, anchor="2036-12-31", repeat_days=1)
         scheduled = [p for p in self.state("2036-12-31")["plans"] if p["origin"] == "recurring"]
         self.assertEqual([p["occurrences"] for p in scheduled], [["2036-12-31"]])
@@ -526,6 +529,53 @@ class WorklogTests(unittest.TestCase):
         self.assertEqual(query["intent"], "query")
         self.assertIn("8 条告警", query["reply"])
         self.assertEqual(len(self.state()["entries"]), 1)
+        self.assertEqual([r["task_id"] for r in query["references"]], [task])
+
+    def test_weekly_list_keeps_followup_target_outside_chat_text(self):
+        assistant_service.dispatch(self.db, "model.save", {"base_url":"http://localhost/v1", "model":"test"})
+        tasks = [self.task("验收", parent_id=self.task(parent)) for parent in ("客户交付", "内部平台")]
+        plans = [self.plan(task) for task in tasks]
+        args = {"day":self.day.isoformat()}
+        with patch.object(assistant_service, "_completion", side_effect=AssertionError("expected journal query")):
+            listing = assistant_service.dispatch(self.db, "assistant.chat", {**args, "message":"看看周计划"})
+            clarification = assistant_service.dispatch(self.db, "assistant.chat", {**args, "message":"我完成了验收"})
+        self.assertEqual([c["label"] for c in clarification["choices"]], ["1. 客户交付里的验收", "2. 内部平台里的验收"])
+        self.assertEqual([ref["id"] for ref in clarification["references"]], tasks)
+        self.assertEqual({r["id"] for r in listing["references"]}, set(plans))
+        self.assertTrue(all(ident not in listing["reply"] for ident in plans + tasks))
+        history = [{"role":"assistant", "content":listing["reply"],
+                    "references":[{**r, "title":"过期的名称"} for r in listing["references"]]}]
+        def choose_second(profile, system, messages):
+            state = json.loads(messages[-1]["content"])["工作记录上下文"]
+            first, second = state["最近清单引用"][0]["条目"]
+            self.assertEqual((first["序号"], second["序号"], second["title"]), (1, 2, "验收"))
+            return json.dumps({"intent":"operation", "action":"task.status",
+                               "params":{"id":second["task_id"], "status":"done"}})
+        with patch.object(assistant_service, "_completion", side_effect=choose_second):
+            followup = assistant_service.dispatch(self.db, "assistant.chat",
+                {**args, "message":"把第二项标为完成", "history":history})
+        target = listing["references"][1]["task_id"]
+        card = followup["operation"]
+        self.assertEqual(card["params"]["id"], target)
+        parent = self.db.execute("SELECT p.title FROM tasks t JOIN tasks p ON t.parent_id=p.id WHERE t.id=?",
+                                 (target,)).fetchone()[0]
+        self.assertIn(parent + "里的验收", card["summary"])
+        self.assertNotIn(target, card["summary"])
+        self.assertEqual(self.db.execute("SELECT status FROM tasks WHERE id=?", (target,)).fetchone()[0], "active")
+        receipt = journal_operations.execute(self.db, card["token"])
+        self.assertIn(parent + "里的验收", receipt["reply"])
+        self.assertNotIn(target, receipt["reply"])
+        self.assertEqual([row[0] for row in self.db.execute("SELECT id FROM tasks WHERE status='done'")], [target])
+
+        # Narrowing the task scope also narrows references from the old list.
+        question = {"intent":"clarify", "question":f"你打算什么时候完成「{target}」？"}
+        with patch.object(assistant_service, "_completion", return_value=json.dumps(question)) as infer:
+            clarify = assistant_service.dispatch(self.db, "assistant.chat",
+                {**args, "task_id":target, "message":"刚才那个呢", "history":history})
+        context = json.loads(infer.call_args.args[2][-1]["content"])["工作记录上下文"]
+        remaining, = context["最近清单引用"][0]["条目"]
+        self.assertEqual((remaining["序号"], remaining["task_id"]), (2, target))
+        self.assertEqual(clarify["reply"], "你打算什么时候完成「验收」？")
 
     def test_collector_only_reads_selected_fixture_and_confirmation_is_idempotent(self):
         goal = self.plan(self.task("模型连接"))

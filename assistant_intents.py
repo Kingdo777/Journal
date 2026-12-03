@@ -3,6 +3,8 @@ import json
 import re
 from datetime import date, timedelta
 
+from journal_operations import task_label
+
 SCOPE_REPLY = "我可以帮你管理工作手记中的任务、周计划、进展、报告和设置。请告诉我要处理哪项工作。"
 PAGES = {"本周总览": "home", "任务库": "tasks", "周计划": "plan", "工作报告": "reports", "日报": "day",
          "周报": "week", "月报": "month", "年报": "year", "设置": "settings"}
@@ -13,9 +15,9 @@ UNSPECIFIED = {"任务", "一个任务", "一项任务", "工作", "事情", "�
 FORM = re.compile(r"^请(?:为任务「.*?」记录进展，具体内容为|更新任务「.*?」，具体修改为|修改任务「.*?」在 .*? 的进展「.*?」。\n原内容：.*?\n修改为)[：:](.*)$", re.S)
 CURRENT_WEEK_PLANS = re.compile(
     r"(?:请问|请帮我|帮我|请)?(?:查看|查询|看看|看一下|查一下|列出)?(?:我(?:们)?的?)?"
-    r"(?:本周|这周|本星期|这(?:个)?星期)(?:的)?(?:我(?:们)?的?)?"
+    r"(?:(?:本周|这周|本星期|这(?:个)?星期)(?:的)?(?:我(?:们)?的?)?"
     r"(?:都?有(?:哪些|什么|啥)|安排了(?:哪些|什么))?(?:工作)?(?:计划|安排|任务|目标)"
-    r"(?:都?有(?:哪些|什么)|是什么)?(?:呢|吗)?[？?。]?"
+    r"|周计划)(?:都?有(?:哪些|什么)|是什么)?(?:呢|吗)?[？?。]?"
 )
 
 
@@ -135,13 +137,11 @@ def completed_work(message, ctx):
     if ctx.get("requested_key") is not None:
         row["is_key"] = ctx["requested_key"]
     if len(named)>1:
-        task_names = {t["id"]:t["title"] for t in ctx["tasks"]}
-        choices = []
-        for t in named:
-            parent = task_names.get(t.get("parent_id"))
-            label = (parent+" / " if parent else "") + t["title"] + " · " + t["id"][:6]
-            choices.append(record_choice(label, task_id=t["id"], **row))
-        return {**clarify("有多项任务可能对应这条进展，请选择要关联的任务。"), "choices":choices}
+        tasks = {t["id"]: t for t in ctx["tasks"]}
+        choices = [record_choice(f"{n}. {task_label(t['id'], tasks)}", task_id=t["id"], **row)
+                   for n, t in enumerate(named, 1)]
+        refs = [{"type":"task", "id":t["id"], "title":t["title"]} for t in named]
+        return {**clarify("这条进展要记在哪项任务下？"), "choices":choices, "references":refs}
     if named:
         task = named[0]
         row["task_id"] = task["id"]
@@ -245,4 +245,4 @@ def usage_help(message):
         return "在工作助手输入框下方选择模型，下一条消息就会使用新选择。需要添加或测试模型连接时，打开「设置」。"
     if "设置" in message:
         return "在「设置」中管理模型连接、写作偏好和采集项目。"
-    return "请说明要操作的对象及字段。也可输入精确操作，如 操作 task.save {\"title\":\"核对月报\"}。"
+    return "你想查一件事，还是记一笔进展？可以直接说“这周有哪些安排”或“今天核对完了月报”。"

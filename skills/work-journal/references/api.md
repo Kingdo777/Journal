@@ -53,13 +53,13 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 
 | HTTP 动作 | 请求字段 | 行为 |
 | --- | --- | --- |
-| `assistant.chat` | `message`，可选 `profile_id, day, view_day, task_id, entry_id, history, attachments`。`history` 项是 `role, content`。`attachments` 使用本次上传返回的文件引用，只交给本机服务。 | `profile_id` 可指定本条消息使用的已配置连接，省略则采用当前连接。返回 `reply`，可带查询结果、进展草稿、操作预览或应用内导航。写入仍需确认。 |
+| `assistant.chat` | `message`，可选 `profile_id, day, view_day, task_id, entry_id, history, attachments`。`history` 每项含 `role, content`，助手清单消息可附原回复的 `references`。`attachments` 使用本次上传返回的文件引用，只交给本机服务。 | `profile_id` 可指定本条消息使用的已配置连接，省略则采用当前连接。返回 `reply`，可带查询结果、进展草稿、操作预览或应用内导航。写入仍需确认。 |
 | `assistant.execute` | `token` | 确认已有操作卡。采用服务端保存的动作和参数。同一张卡的重试沿用原 token。 |
 | `assistant.cancel` | `token` | 取消待确认操作。取消后如需继续该项变更，重新生成预览。 |
 
 尚无模型连接时，每条 `assistant.chat` 消息都会收到 HTTP 200，`reply` 为「模型不可用，请先添加模型。」，`navigation` 为 `{"page":"settings","focus":"models"}`，`drafts` 为空列表。
 
-助手动作由服务器解释。下表中的 `task.list` 等查询动作通过 `assistant.chat` 使用。列表查询包含匹配对象的真实 ID。HTTP 客户端若要读取完整数据，可直接请求 `/api/state`。网页内部还使用前后各节所列的底层接口。
+助手动作由服务器解释。下表中的 `task.list` 等查询动作通过 `assistant.chat` 使用。列表的 `reply` 按任务名、日期等可读信息展示。随回复返回的 `references` 按展示顺序标记对应的记录，供后续对话定位「第二项」等指代；客户端可以在对应的助手历史消息里回传这些引用。HTTP 客户端若要读取完整任务或进展数据，可直接请求 `/api/state`。
 
 例如，在助手中输入 `操作 task.list {"status":"active","query":"验收"}` 可按名称查进行中的验收任务。下面的请求只生成新建任务预览。
 

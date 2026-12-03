@@ -451,7 +451,7 @@ class HttpIntegrationTests(unittest.TestCase):
     def test_natural_plan_question_and_followup_use_model_and_journal(self):
         self.add_model()
         day = "2026-11-30"
-        for name, week in (("资料校订", day), ("打印签收单", "2026-11-23")):
+        for name, week in (("工单 WJ-17 资料校订", day), ("打印签收单", "2026-11-23")):
             task = self.call("task.save", {"title": name})["id"]
             self.call("plan.save", {"task_id": task, "week": week})
 
@@ -463,14 +463,21 @@ class HttpIntegrationTests(unittest.TestCase):
                           side_effect=[list_week(day), list_week("2026-11-23")]) as infer:
             current = self.call("assistant.chat", {"day":day, "message":question})
             self.assertEqual(current["intent"], "query")
-            self.assertIn("资料校订", current["reply"])
-            history = [{"role":"user", "content":question}, {"role":"assistant", "content":current["reply"]}]
+            self.assertIn("工单 WJ-17 资料校订", current["reply"])
+            membership, = current["references"]
+            for identifier in (membership["id"], membership["task_id"]):
+                self.assertNotIn(identifier, current["reply"])
+            history = [{"role":"user", "content":question}, {"role":"assistant", "content":current["reply"],
+                                                             "references":current["references"]}]
             previous = self.call("assistant.chat", {"day":day, "message":"那上一轮呢？", "history":history})
             self.assertEqual(previous["intent"], "query")
             self.assertIn("打印签收单", previous["reply"])
             self.assertNotIn("资料校订", previous["reply"])
             self.assertEqual(infer.call_count, 2)
-            self.assertEqual(infer.call_args.args[2][:-1], history)
+            messages = infer.call_args.args[2]
+            self.assertEqual(messages[:-1], [{"role":m["role"], "content":m["content"]} for m in history])
+            context = json.loads(messages[-1]["content"])["工作记录上下文"]
+            self.assertEqual(context["最近清单引用"][0]["条目"][0]["id"], membership["id"])
 
     def test_colloquial_progress_is_a_draft_until_confirmed(self):
         self.add_model()

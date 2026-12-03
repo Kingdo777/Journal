@@ -155,6 +155,106 @@ def canonical_plan_id(db, plan_id, plans):
     return None
 
 
+def _date_label(day):
+    if isinstance(day, str):
+        day = domain._date(day)
+    year = f"{day.year}年" if day.year != domain._today().year else ""
+    return f"{year}{day.month}月{day.day}日"
+
+
+def task_label(task_id, tasks_by_id):
+    path = reports._ancestors(task_id, tasks_by_id)
+    return "里的".join(tasks_by_id[ident]["title"] for ident in path)
+
+
+def _detail_lines(row, indent):
+    lines = []
+    detail = (row.get("detail") or "").strip()
+    if detail and detail != row["title"].strip():
+        lines.extend(indent + line for line in detail.splitlines())
+    if row.get("attachments"):
+        lines.append(indent + "附件：" + "、".join(f["name"] for f in row["attachments"]))
+    return lines
+
+
+def progress_result(entries, plan_labels, plan_task_ids, *, span=None, is_key=None, filtered=False):
+    """Render confirmed progress in journal order, grouped by work date."""
+    span_parts = span.split(" 至 ") if span else []
+    period = "到".join(_date_label(day) for day in span_parts)
+    kind = {True: "关键进展", False: "普通进展", None: "进展"}[is_key]
+    if not entries:
+        return {"reply": period + ("没有找到符合条件的" if filtered else "还没有记录") + kind + "。",
+                "references": []}
+    lines = [f"{period}共记录了 {len(entries)} 条{kind}。", ""]
+    refs = []
+    single_day = len(span_parts) == 1
+    previous = None
+    for row in entries:
+        day = row["day"]
+        if not single_day and day != previous:
+            if previous is not None:
+                lines.append("")
+            lines.append(_date_label(day))
+        previous = day
+        task = plan_labels.get(row["plan_id"])
+        badge = "【关键进展】" if is_key is None and row.get("is_key") else ""
+        suffix = f"（{task}）" if task else ""
+        lines.append(f"• {badge}{row['title']}{suffix}")
+        lines.extend(_detail_lines(row, "  "))
+        ref = {"type": "entry", "id": row["id"], "title": row["title"], "day": day,
+               "plan_id": row["plan_id"]}
+        if row["plan_id"] in plan_task_ids:
+            ref["task_id"] = plan_task_ids[row["plan_id"]]
+        refs.append(ref)
+    return {"reply": "\n".join(lines), "references": refs}
+
+
+def _task_listing(rows, tasks, *, weekly, details):
+    by_task = {(row["task_id"] if weekly else row["id"]): row for row in rows}
+    tree = {}
+    for ident in by_task:
+        branch = tree
+        for ancestor in reports._ancestors(ident, tasks):
+            branch = branch.setdefault(ancestor, {})
+    lines, refs = [], []
+
+    def visit(nodes, indent):
+        for ident, children in nodes.items():
+            task = tasks[ident]
+            title = task["title"]
+            row = by_task.get(ident)
+            if row is None:
+                lines.append(f"{indent}「{title}」下的任务")
+            else:
+                ref = {"type":"plan" if weekly else "task", "id":row["id"], "title":title}
+                if weekly:
+                    ref.update(task_id=ident, week=row["week"])
+                elif task["parent_id"]:
+                    ref["parent_id"] = task["parent_id"]
+                refs.append(ref)
+                meta = [STATUS[row["status"]]]
+                if not weekly and task["pinned"]:
+                    meta.append("已置顶")
+                if row["due"]:
+                    meta.append(_date_label(row["due"]) + "截止")
+                lines.append(f"{indent}{len(refs)}. {title}（{'，'.join(meta)}）")
+                if details:
+                    lines.extend(_detail_lines(row, indent + "   "))
+            visit(children, indent + "   ")
+
+    visit(tree, "")
+    return lines, refs
+
+
+def _week_label(week):
+    monday = domain._monday(week)
+    start, end = max(monday, domain.FIRST_DAY), min(domain._sunday(monday), domain.LAST_DAY)
+    dates = f"{_date_label(start)}到{_date_label(end)}"
+    distance = (monday - domain._monday(domain._today())).days
+    relative = {-7: "上周", 0: "这周", 7: "下周"}.get(distance)
+    return f"{relative}（{dates}）" if relative else dates
+
+
 def _journal_list(db, action, p):
     group = action.split(".")[0]
     item_id = p.get("id", "")
@@ -178,27 +278,28 @@ def _journal_list(db, action, p):
             continue
         if p.get("query", "").casefold() not in (row["title"] + " " + row.get("detail", "")).casefold():
             continue
-        line = row["title"]
-        if group == "entry":
-            if row.get("is_key"):
-                line = "【关键进展】" + line
-            line = f"{row['day']} · {tasks[task_id]['title']} · {line}"
+        selected.append(row)
+
+    if group == "entry":
+        plan_task_ids = {plan_id: plans[plan_id]["task_id"] for plan_id in {row["plan_id"] for row in selected}}
+        labels = {plan_id: task_label(task_id, tasks) for plan_id, task_id in plan_task_ids.items()}
+        return progress_result(selected, labels, plan_task_ids, span=p.get("day"), is_key=p.get("is_key"),
+                               filtered=bool(p.keys() - {"day", "is_key"}))
+
+    weekly = group == "plan"
+    lines, refs = _task_listing(selected, tasks, weekly=weekly,
+                                details=not weekly and bool(item_id or p.get("query")))
+    if weekly:
+        week = domain._date(selected[0]["week"]) if selected else target
+        period = _week_label(week)
+        filtered = bool(p.keys() - {"week"})
+        if filtered:
+            heading = f"{period}有 {len(refs)} 项计划任务符合条件。" if refs else f"{period}没有找到符合条件的计划任务。"
         else:
-            task = row if group == "task" else tasks[task_id]
-            if task["parent_id"]:
-                line = tasks[task["parent_id"]]["title"] + " / " + line
-            line += " · " + STATUS[row["status"]]
-            if group == "task" and task["pinned"]:
-                line += " · 已置顶"
-            if row["due"]:
-                line += " · 截止 " + row["due"]
-        if group == "entry" or (group == "task" and (item_id or p.get("query"))):
-            if row["detail"] and row["detail"] != row["title"]:
-                line += "\n  " + row["detail"]
-            if row["attachments"]:
-                line += "\n  附件：" + "、".join(f["name"] for f in row["attachments"])
-        selected.append(f"- {line}\n  ID：{row['id']}")
-    return "\n".join(selected) or "没有匹配的记录。"
+            heading = f"{period}安排了 {len(refs)} 项任务。" if refs else f"{period}还没有安排任务。"
+    else:
+        heading = f"找到 {len(refs)} 项任务。" if refs else ("没有找到符合条件的任务。" if p else "任务库里还没有任务。")
+    return {"reply": "\n".join([heading, "", *lines]) if lines else heading, "references": refs}
 
 
 def _read(db, action, p):
@@ -209,26 +310,39 @@ def _read(db, action, p):
         marks = domain.week_marks(db, day)
         if "day" in p:
             marks = [mark for mark in marks if mark["day"] == p["day"]]
-        return "\n".join(f"{m['day']} · {DAY_MARKS[m['kind']]}" for m in marks) or "当前范围没有每日标记。"
+        return {"reply": "\n".join(f"{m['day']} · {DAY_MARKS[m['kind']]}" for m in marks) or "这段时间还没有休息或加班标记。"}
     if action in ("task.list", "plan.list", "entry.list"):
         return _journal_list(db, action, p)
     if action.startswith("report."):
         report = reports.dispatch(db, action, p)
         if action == "report.list":
-            return "\n".join(f"- {row['title']} · {row['created_at']} · {row['id']}" for row in report["archives"]) or "该期间没有归档快照。"
-        return report["markdown"]
+            lines, refs = [], []
+            for row in report["archives"]:
+                saved = domain._utc_timestamp(row["created_at"]).astimezone(collector.ZONE)
+                lines.append(f"• {row['title']}（{_date_label(saved)} {saved:%H:%M} 归档）")
+                refs.append({"type": "report", "id": row["id"], "title": row["title"]})
+            return {"reply": "\n".join(lines) or "这段时间还没有归档报告。", "references": refs}
+        return {"reply":report["markdown"]}
     if action == "model.list":
         rows = db.execute("SELECT id,name,model FROM llm_profiles ORDER BY name,id").fetchall()
         selected = db.execute("SELECT chat_profile FROM assistant_prefs WHERE id=1").fetchone()["chat_profile"]
-        profiles = {r["id"]: r["name"] for r in rows}
-        listing = [f"- {r['name']} · {r['model']} · {r['id']}" for r in rows]
-        return "\n".join([f"工作助手当前选择「{profiles.get(selected, '未配置模型')}」。", *listing])
+        lines = []
+        for row in rows:
+            model = f"（{row['model']}）" if row["name"] != row["model"] else ""
+            current = " · 当前使用" if row["id"] == selected else ""
+            lines.append(f"• {row['name']}{model}{current}")
+        refs = [{"type":"model", "id":row["id"], "title":row["name"]} for row in rows]
+        return {"reply":"\n".join(lines) or "还没有配置模型。", "references":refs}
     result = collector.dispatch(db, action, p)
     if action == "collector.settings":
-        return _collector_summary(result)
+        return {"reply":_collector_summary(result)}
     if action == "collector.source":
-        return result["raw"]
-    return "\n".join(f"- {r['title']} · {r['status']} · {r['id']}" for r in result["items"]) or "当天没有采集草稿。"
+        return {"reply":result["raw"]}
+    rows = result["items"]
+    states = {"pending":"待确认", "confirmed":"已确认", "ignored":"已忽略"}
+    lines = [f"• {row['title']}（{states[row['status']]}）" for row in rows]
+    refs = [{"type":"collector", "id":row["id"], "title":row["title"], "day":row["day"]} for row in rows]
+    return {"reply":"\n".join(lines) or "当天还没有采集草稿。", "references":refs}
 
 
 def _snapshot(db, action, p):
@@ -359,7 +473,21 @@ def _collector_summary(config):
     return "采集的项目目录：\n" + projects + "\n" + schedule
 
 
-def _summary(action, p, refs):
+def _task_name(db, task):
+    names = [task["title"]]
+    parent = task.get("parent_id")
+    seen = {task["id"]}
+    while parent and parent not in seen:
+        seen.add(parent)
+        row = db.execute("SELECT title,parent_id FROM tasks WHERE id=?", (parent,)).fetchone()
+        if row is None:
+            break
+        names.append(row["title"])
+        parent = row["parent_id"]
+    return "里的".join(reversed(names))
+
+
+def _summary(db, action, p, refs):
     if action == "day.mark":
         if p["kind"] is None:
             label = "撤销" + DAY_MARKS.get(refs["mark"], "每日标记")
@@ -369,7 +497,7 @@ def _summary(action, p, refs):
     if action == "collector.save":
         return _collector_summary(p)
     if action == "work.record":
-        task_name = refs["task"]["title"] if refs["task"] else p["task_title"]
+        task_name = _task_name(db, refs["task"]) if refs["task"] else p["task_title"]
         lines = [("关联任务：" if refs["task"] else "新建" + KIND[p.get("task_kind", "short")] + "任务：") + task_name,
                  ("已在周计划中" if refs["plan"] else "加入周计划") + "（" + refs["week"] + " 起）",
                  "进展日期：" + p["day"], "进展标题：" + p["title"]]
@@ -387,18 +515,19 @@ def _summary(action, p, refs):
         task_refs = {"parent_id": refs["new_parent"]} if "new_parent" in refs else {}
         lines = []
         if "new_parent" in p:
-            lines.extend(["新建父任务", _summary("task.save", p["new_parent"], task_refs),
+            lines.extend(["新建父任务", _summary(db, "task.save", p["new_parent"], task_refs),
                           f"在「{p['new_parent']['title']}」下新建子任务"])
         elif task.get("parent_id"):
             lines.append("新建子任务")
-        lines.extend([_summary("task.save", task, task_refs), f"将「{task['title']}」加入周计划（{p['week']} 起）"])
+        lines.extend([_summary(db, "task.save", task, task_refs), f"将「{task['title']}」加入周计划（{p['week']} 起）"])
         return "\n".join(lines)
     lines = []
     for field, value in p.items():
         if field not in LABELS:
             continue
         if field in refs:
-            value = f"{refs[field]['title']}（{value}）"
+            row = refs[field]
+            value = _task_name(db, row) if "parent_id" in row else row["title"]
         elif field in ("kind", "period", "status"):
             value = {"period": PERIOD, "kind": KIND, "status": STATUS}[field][value]
         elif field == "is_key":
@@ -439,7 +568,7 @@ def prepare(db, action, params):
     """Return a read answer immediately or a local, immutable mutation preview."""
     p = _params(action, params)
     if action not in WRITE_TITLES:
-        return {"reply": _read(db, action, p)}
+        return _read(db, action, p)
     return domain._transact(db, _prepare, action, p)
 
 
@@ -487,8 +616,8 @@ def _prepare(db, action, p):
         title = "新建父子任务并将子任务加入周计划" if "new_parent" in p else "新建任务并加入周计划"
     if action in ("task.save", "entry.save"):
         title = ("更新" if "id" in p else "新建") + {"task.save": "任务", "entry.save": "进展"}[action]
-    return {"reply": "请核对并确认这项操作。", "operation": {
-        "action": action, "token": token, "title": title, "summary": _summary(action, p, refs), "params": visible}}
+    return {"reply": "你看这样可以吗？确认后我就执行。", "operation": {
+        "action": action, "token": token, "title": title, "summary": _summary(db, action, p, refs), "params": visible}}
 
 
 def execute(db, token):
@@ -582,17 +711,40 @@ def _execute(db, token):
 
 
 def _record_receipt(db, token, action, p, refs, result):
-    reply = "已执行「" + WRITE_TITLES[action] + "」。"
-    if action == "plan.save" and result.get("parent_id"):
-        child_name = p["new_task"]["title"]
-        if "new_parent" in p:
-            reply = f"已创建父任务「{p['new_parent']['title']}」和子任务「{child_name}」"
+    reply = "已" + WRITE_TITLES[action] + "。"
+    if action in ("task.save", "entry.save"):
+        title = p.get("title") or refs["id"]["title"]
+        verb = "已更新" if "id" in p else ("已创建" if action == "task.save" else "已记下")
+        noun = "任务" if action == "task.save" else "进展"
+        reply = f"{verb}{noun}「{title}」。"
+    elif action == "task.status":
+        reply = f"已把「{_task_name(db, refs['id'])}」的状态改为{STATUS[p['status']]}。"
+    elif action == "task.pin":
+        title = refs["id"]["title"]
+        reply = f"已将「{title}」置顶。" if p["pinned"] else f"已取消「{title}」的置顶。"
+    elif action == "work.record":
+        task = _task_name(db, refs["task"]) if refs["task"] else p["task_title"]
+        subject = f"已在「{task}」下" if refs["task"] else f"已创建「{task}」，并"
+        reply = f"{subject}记下{_date_label(p['day'])}的进展「{p['title']}」。"
+        if p.get("complete_task"):
+            reply += "这项任务也已标为完成。"
+    elif action == "plan.save":
+        week = _week_label(domain._date(p["week"]))
+        if result.get("parent_id"):
+            child_name = p["new_task"]["title"]
+            if "new_parent" in p:
+                reply = f"已创建父任务「{p['new_parent']['title']}」和子任务「{child_name}」"
+            else:
+                reply = f"已在「{refs['new_parent']['title']}」下创建子任务「{child_name}」"
+            reply += f"，并把子任务加入了{week}的计划。"
         else:
-            reply = f"已在「{refs['new_parent']['title']}」下创建子任务「{child_name}」"
-        reply += f"，并将「{child_name}」加入 {p['week']} 起的周计划。"
-    if action == "collector.run":
-        reply += result["message"]
-    if action == "model.test":
+            if "new_task" in p:
+                reply = f"已创建「{p['new_task']['title']}」，并把它加入了{week}的计划。"
+            else:
+                reply = f"「{_task_name(db, refs['task_id'])}」已加入{week}的计划。"
+    elif action == "collector.run":
+        reply = result["message"]
+    elif action == "model.test":
         reply = ("连接测试通过。" if result["ok"] else "连接测试失败。") + result["message"]
     receipt = {"reply": reply, "result": result}
     db.execute("UPDATE assistant_operations SET receipt=? WHERE token=?", (json.dumps(receipt), token))

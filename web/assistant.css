@@ -72,6 +72,8 @@
 .wa-quick button{font:inherit;font-size:12px;background:white;color:var(--wa-green);border:1px solid var(--wa-line);padding:6px 9px;cursor:pointer;border-radius:6px}
 .wa-message{font-size:13px;line-height:1.7;overflow-wrap:anywhere;flex:none}
 .wa-message-text{white-space:pre-wrap}
+.wa-bot .wa-message-text{max-inline-size:52em;line-height:1.85}
+.wa-bot .wa-message-text>strong{font-weight:620}
 .wa-user{align-self:flex-end;background:#edf5ef;color:#203e33;padding:9px 13px;border-radius:10px 10px 2px 10px;max-width:90%}
 .wa-bot{align-self:stretch}
 .wa-author,.wa-draft-label,.wa-candidate>small{display:flex;align-items:center;gap:5px;color:var(--wa-dim);font-size:11px;margin-bottom:5px}
