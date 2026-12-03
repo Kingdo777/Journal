@@ -62,10 +62,21 @@ def start_update_checks(root):
     Thread(target=check_regularly, daemon=True).start()
 
 
+def use_release_modules(root, app):
+    # Embedded Python adds the install root through its python._pth file. An
+    # updated release must not pick up an old or removed module from that path.
+    sys.path[:] = [str(app)] + [path for path in sys.path if Path(os.path.abspath(path)) not in (root, app)]
+    if app != root:
+        for name in ("windows_launcher", "windows_kernel"):
+            loaded = sys.modules.get(name)
+            if loaded is not None and Path(loaded.__file__).parent == root:
+                del sys.modules[name]
+
+
 def launch(root, mode, args):
     with release_session(root) as (app, edition):
         os.environ["WORKJOURNAL_INSTALL_ROOT"] = str(root)
-        sys.path.insert(0, str(app))
+        use_release_modules(root, app)
         if mode == "gui":
             executable = app / ("WorkJournal.exe" if app == root else f"WorkJournal-{edition}.exe")
             env = {**os.environ, "WORKJOURNAL_GUI_SELECTED": "1"}

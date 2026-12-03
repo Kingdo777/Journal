@@ -234,8 +234,11 @@ class WindowsHostTests(unittest.TestCase):
         (staged / "web").mkdir()
         (staged / "web/index.html").write_text("updated page")
         (staged / "WorkJournal-lite.exe").touch()
+        (self.app / "retired_journal_module.py").touch()
         with (staged / "domain.py").open("a", encoding="utf-8") as file:
-            file.write("\ndef _today():\n    from datetime import date\n    return date(2030, 1, 1)\n")
+            file.write("\nimport importlib.util\n"
+                       "assert importlib.util.find_spec('retired_journal_module') is None\n"
+                       "def _today():\n    from datetime import date\n    return date(2030, 1, 1)\n")
 
         def website():
             process, ready = self.start(self.app / "windows_launcher.py", "website")

@@ -14,6 +14,9 @@ import webbrowser
 # The portable python._pth normally searches the base install. Always import
 # app modules beside this exact host, including in the detached service process.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if os.environ.get("WORKJOURNAL_INSTALL_ROOT"):
+    from windows_launcher import use_release_modules
+    use_release_modules(Path(os.environ["WORKJOURNAL_INSTALL_ROOT"]), Path(__file__).resolve().parent)
 import server
 from windows_kernel import (SYNCHRONIZE, WAIT_TIMEOUT, create_event, event_exists, handle,
                             lifecycle_lock, open_process, wait)
