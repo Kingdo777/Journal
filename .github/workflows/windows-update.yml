@@ -83,23 +83,23 @@ jobs:
           fi
 
           # A retry may resume this run's draft, but can never replace a published asset.
-          draft=$(jq -r --arg tag "$tag" '.[][] | select(.tag_name == $tag and .draft) | .target_commitish' <<< "$releases")
+          draft=$(jq -c --arg tag "$tag" '.[][] | select(.tag_name == $tag and .draft)' <<< "$releases")
+          stored=''
           if [[ -z "$draft" ]]; then
-            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Windows build $GITHUB_RUN_ID" --notes "App update for Windows desktop and website modes."
-          elif [[ "$draft" != "$GITHUB_SHA" ]]; then
-            echo "The existing draft targets a different commit." >&2
-            exit 1
+            release_id=$(gh api --method POST "repos/$GH_REPO/releases" -f tag_name="$tag" \
+              -f target_commitish="$GITHUB_SHA" -F draft=true -f name="Windows build $GITHUB_RUN_ID" \
+              -f body="App update for Windows desktop and website modes." --jq .id)
+          else
+            [[ "$(jq -r .target_commitish <<< "$draft")" == "$GITHUB_SHA" ]]
+            release_id=$(jq -r .id <<< "$draft")
+            stored=$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<< "$draft")
+          fi
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          if [[ -z "$stored" ]]; then
+            stored=$(curl --silent --show-error --fail-with-body -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Content-Type: application/zip' --data-binary "@$asset" \
+              "https://uploads.github.com/repos/$GH_REPO/releases/$release_id/assets?name=$asset" | jq -er .digest)
           fi
           digest="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
-          release_id=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")
-          [[ "$release_id" =~ ^[0-9]+$ ]]
-          asset_digest() {
-            gh api "repos/$GH_REPO/releases/$release_id/assets" --jq ".[] | select(.name == \"$asset\") | .digest"
-          }
-          previous=$(asset_digest)
-          if [[ -z "$previous" ]]; then
-            gh release upload "$tag" "$asset"
-          fi
-          stored=$(asset_digest)
           [[ "$stored" == "$digest" ]] || { echo "The uploaded update checksum does not match." >&2; exit 1; }
-          gh release edit "$tag" --draft=false --latest
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false -f make_latest=true --jq .html_url
