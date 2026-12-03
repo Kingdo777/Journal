@@ -2,7 +2,7 @@
 import argparse
 import errno
 import hashlib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -218,24 +218,8 @@ def run_scheduler(stop):
             logging.exception("Scheduled collection failed")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="工作手记本机服务")
-    parser.add_argument("--port", type=int, choices=(PORT,), default=PORT, help="服务端口固定为 3002")
-    parser.add_argument("--open", action="store_true")
-    parser.add_argument("--collect", action="store_true", help="按设置中的 Codex 项目起草日报")
-    parser.add_argument("--collect-if-due", action="store_true", help="按保存的计划时间判断是否需要起草")
-    parser.add_argument("--day", default=domain._today().isoformat())
-    parser.add_argument("--data-dir", type=Path)
-    args = parser.parse_args()
-    global DATA
-    DATA = data_directory(ROOT, args.data_dir or os.environ.get("WORKLOG_DATA_DIR"))
-    if args.collect or args.collect_if_due:
-        with closing(connection()) as db:
-            outcome = collector.tick(db) if args.collect_if_due else collector.dispatch(db, "collector.run", {"day": args.day})
-            print(json.dumps(outcome, ensure_ascii=False))
-            db.commit()
-        return
-    url = f"http://127.0.0.1:{PORT}"
+@contextmanager
+def running_server():
     try:
         server = JournalHTTPServer(("0.0.0.0", PORT), Request)
     except OSError as exc:
@@ -253,16 +237,42 @@ def main():
         raise SystemExit(f"数据库无法读写：{DATA}（{error}）") from error
     stop = Event()
     Thread(target=run_scheduler, args=(stop,), daemon=True).start()
-    print(f"监听地址  0.0.0.0:{PORT}\n本机访问  {url}\n数据目录  {DATA}", flush=True)
-    if args.open:
-        Timer(0.4, partial(webbrowser.open, url)).start()
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        yield server
     finally:
         stop.set()
         server.server_close()
+
+
+def main(website_launcher=None):
+    parser = argparse.ArgumentParser(description="工作手记本机服务")
+    parser.add_argument("--port", type=int, choices=(PORT,), default=PORT, help="服务端口固定为 3002")
+    parser.add_argument("--open", action="store_true")
+    parser.add_argument("--collect", action="store_true", help="按设置中的 Codex 项目起草日报")
+    parser.add_argument("--collect-if-due", action="store_true", help="按保存的计划时间判断是否需要起草")
+    parser.add_argument("--day", default=domain._today().isoformat())
+    parser.add_argument("--data-dir", type=Path)
+    args = parser.parse_args()
+    global DATA
+    DATA = data_directory(ROOT, args.data_dir or os.environ.get("WORKLOG_DATA_DIR"))
+    if args.collect or args.collect_if_due:
+        with closing(connection()) as db:
+            outcome = collector.tick(db) if args.collect_if_due else collector.dispatch(db, "collector.run", {"day": args.day})
+            print(json.dumps(outcome, ensure_ascii=False))
+            db.commit()
+        return
+    if website_launcher is not None:
+        website_launcher(DATA, args.open)
+        return
+    url = f"http://127.0.0.1:{PORT}"
+    with running_server() as httpd:
+        print(f"监听地址  0.0.0.0:{PORT}\n本机访问  {url}\n数据目录  {DATA}", flush=True)
+        if args.open:
+            Timer(0.4, partial(webbrowser.open, url)).start()
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

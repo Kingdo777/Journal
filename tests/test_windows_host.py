@@ -1,0 +1,219 @@
+"""Exercise the portable Windows launchers with real processes and a temporary journal."""
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+import time
+import unittest
+from urllib.request import ProxyHandler, Request, build_opener
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def exclusive_socket(port):
+    sock = socket.socket()
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind(("0.0.0.0", port))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows launcher integration")
+class WindowsHostTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        def cleanup_temp():
+            # A detached broker can release its port just before Windows unloads its runtime DLLs.
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    temp.cleanup()
+                    return
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.1)
+
+        self.addCleanup(cleanup_temp)
+        self.data = Path(temp.name) / "journal with spaces"
+        # Exercise the same fixed-port and process contract without touching a user's service.
+        with exclusive_socket(0) as available:
+            self.port = available.getsockname()[1]
+        self.url = f"http://127.0.0.1:{self.port}/"
+        self.app = Path(temp.name) / "app"
+        self.app.mkdir()
+        self.python = Path(sys.executable)
+        if any(self.python.parent.glob("python*._pth")):
+            # The portable interpreter resolves application imports relative to its own runtime.
+            shutil.copytree(self.python.parent, self.app / "runtime")
+            self.python = self.app / "runtime" / self.python.name
+        for source in ROOT.glob("*.py"):
+            shutil.copyfile(source, self.app / source.name)
+        shutil.copyfile(ROOT / "system_prompt.txt", self.app / "system_prompt.txt")
+        shutil.copytree(ROOT / "skills", self.app / "skills")
+        server = self.app / "server.py"
+        source = server.read_text(encoding="utf-8")
+        self.assertEqual(source.count("\nPORT = 3002\n"), 1)
+        server.write_text(source.replace("\nPORT = 3002\n", f"\nPORT = {self.port}\n"), encoding="utf-8")
+
+    def start(self, *args):
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+        env.pop("WORKLOG_DATA_DIR", None)
+        process = subprocess.Popen(
+            [str(self.python), "-B", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, env=env,
+            text=True, encoding="utf-8", errors="replace",
+        )
+
+        def cleanup():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
+            process.stdin.close()
+            process.stdout.close()
+
+        self.addCleanup(cleanup)
+        first_line = Queue()
+        Thread(target=lambda: first_line.put(process.stdout.readline().strip()), daemon=True).start()
+        try:
+            line = first_line.get(timeout=25)
+        except Empty:
+            self.fail(f"{args} did not report a startup result")
+        return process, line
+
+    def launch(self, mode, data=None):
+        args = [self.app / "windows_host.py", mode]
+        if data is not None:
+            args.extend(["--data-dir", str(data)])
+        if mode == "desktop":
+            args.extend(["--parent", str(os.getpid())])
+        return self.start(*args)
+
+    def assert_released(self):
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                exclusive_socket(self.port).close()
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    self.fail("the service port remained occupied after the last client exited")
+                time.sleep(.1)
+
+    def test_web_and_desktop_share_a_journal_in_either_launch_order(self):
+        http = build_opener(ProxyHandler({}))
+        for first in ("website", "desktop"):
+            with self.subTest(first=first):
+                clients = {}
+                for mode in (first, "desktop" if first == "website" else "website"):
+                    process, line = self.launch(mode, self.data)
+                    self.assertIsNone(process.poll(), line)
+                    if mode == "desktop":
+                        self.assertEqual(line, "READY " + self.url)
+                    else:
+                        self.assertIn(self.url, line)
+                    clients[mode] = process
+
+                db_path = self.data / "personal.sqlite3"
+                self.assertTrue(db_path.is_file())
+                title = "Shared journal from " + first
+                request = Request(self.url + "api/task.save", json.dumps({"title": title}).encode(),
+                                  {"Content-Type": "application/json"})
+                with http.open(request, timeout=3) as response:
+                    task_id = json.load(response)["id"]
+                db = sqlite3.connect(db_path)
+                try:
+                    self.assertEqual(db.execute("SELECT title FROM tasks WHERE id=?", (task_id,)).fetchone(),
+                                     (title,))
+                finally:
+                    db.close()
+
+                def close(mode):
+                    if mode == "website":
+                        clients[mode].terminate()  # Also covers a closed console releasing its lease.
+                    else:
+                        clients[mode].stdin.close()
+                    clients[mode].wait(timeout=10)
+
+                close(first)
+                with http.open(self.url + "api/health", timeout=3) as response:
+                    self.assertEqual(json.load(response)["app"], "work-journal")
+                close("desktop" if first == "website" else "website")
+                self.assert_released()
+
+    def test_conflicts_do_not_attach_to_or_disrupt_other_windows(self):
+        with exclusive_socket(self.port) as foreign:
+            foreign.listen()
+            process, line = self.launch("desktop", self.data)
+            self.assertTrue(line.startswith("ERROR "), line)
+            self.assertNotEqual(process.wait(timeout=5), 0)
+            self.assertFalse((self.data / "personal.sqlite3").exists())
+
+        desktop, ready = self.launch("desktop", self.data)
+        self.assertEqual(ready, "READY " + self.url)
+        second, ready = self.launch("desktop", self.data)
+        self.assertEqual(ready, "READY " + self.url)
+        other = self.data.parent / "different journal"
+        rejected, line = self.launch("desktop", other)
+        self.assertTrue(line.startswith("ERROR "), line)
+        self.assertNotEqual(rejected.wait(timeout=5), 0)
+        self.assertFalse((other / "personal.sqlite3").exists())
+        self.assertIsNone(desktop.poll())
+        desktop.stdin.close()
+        desktop.wait(timeout=10)
+        # Allow the broker to observe the first client leaving before checking the survivor.
+        time.sleep(1)
+        self.assertIsNone(second.poll())
+        http = build_opener(ProxyHandler({}))
+        with http.open(self.url + "api/health", timeout=3) as response:
+            self.assertEqual(json.load(response)["app"], "work-journal")
+        second.stdin.close()
+        second.wait(timeout=10)
+        self.assert_released()
+
+    def test_default_desktop_uses_an_independent_journal_website(self):
+        website, ready = self.start(self.app / "server.py", "--data-dir", self.data)
+        self.assertIn(str(self.port), ready)
+        desktop, ready = self.launch("desktop")
+        self.assertEqual(ready, "READY " + self.url)
+        desktop.stdin.close()
+        self.assertEqual(desktop.wait(timeout=10), 0)
+        http = build_opener(ProxyHandler({}))
+        with http.open(self.url + "api/health", timeout=3) as response:
+            self.assertEqual(json.load(response)["app"], "work-journal")
+        self.assertIsNone(website.poll())
+        self.assertTrue((self.data / "personal.sqlite3").is_file())
+        self.assertFalse((self.app / "data" / "personal.sqlite3").exists())
+
+    def test_default_desktop_rejects_an_unrelated_http_service(self):
+        class UnrelatedService(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"app":"other","version":"1.0","today":"2026-12-03"}')
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", self.port), UnrelatedService) as foreign:
+            Thread(target=foreign.serve_forever, daemon=True).start()
+            try:
+                desktop, line = self.launch("desktop")
+                self.assertTrue(line.startswith("ERROR "), line)
+                self.assertNotEqual(desktop.wait(timeout=5), 0)
+            finally:
+                foreign.shutdown()
+        self.assertFalse((self.app / "data" / "personal.sqlite3").exists())

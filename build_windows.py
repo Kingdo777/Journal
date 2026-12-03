@@ -1,49 +1,114 @@
-"""Build an offline Windows x64 package with the running CPython distribution."""
+"""Build the Windows x64 desktop and website package with the running CPython."""
 import argparse
+import hashlib
 import io
+import os
 from pathlib import Path
-import struct
+import subprocess
 import sys
+import sysconfig
+import tempfile
+from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 
-def build(target):
-    root = Path(__file__).resolve().parent
-    python = Path(sys.base_prefix)
+WEBVIEW_VERSION = "1.0.2903.40"
+WEBVIEW_SHA256 = "ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74"
+WEBVIEW_URL = (f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{WEBVIEW_VERSION}/"
+               f"microsoft.web.webview2.{WEBVIEW_VERSION}.nupkg")
+WEBVIEW_ASSETS = {
+    "lib/net462/Microsoft.Web.WebView2.Core.dll": "Microsoft.Web.WebView2.Core.dll",
+    "lib/net462/Microsoft.Web.WebView2.WinForms.dll": "Microsoft.Web.WebView2.WinForms.dll",
+    "runtimes/win-x64/native/WebView2Loader.dll": "WebView2Loader.dll",
+    "LICENSE.txt": "WebView2-LICENSE.txt",
+}
+
+
+def compile_desktop(root, stage, sdk):
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    if not compiler.is_file():
+        raise SystemExit("Install .NET Framework 4.8 to build the desktop launcher.")
+    if sdk:
+        package = sdk.read_bytes()
+    else:
+        with urlopen(WEBVIEW_URL, timeout=60) as response:
+            package = response.read()
+    if hashlib.sha256(package).hexdigest() != WEBVIEW_SHA256:
+        raise SystemExit(f"Expected the official Microsoft.Web.WebView2 {WEBVIEW_VERSION} NuGet package.")
+    with ZipFile(io.BytesIO(package)) as archive:
+        for source, filename in WEBVIEW_ASSETS.items():
+            (stage / filename).write_bytes(archive.read(source))
+
+    subprocess.run([
+        str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
+        "/out:WorkJournal.exe", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+        "/reference:Microsoft.Web.WebView2.Core.dll", "/reference:Microsoft.Web.WebView2.WinForms.dll",
+        f"/win32icon:{root / 'desktop/WorkJournal.ico'}",
+        f"/win32manifest:{root / 'desktop/app.manifest'}", str(root / "desktop/WorkJournal.cs"),
+    ], cwd=stage, check=True)
+
+
+def write_package(root, stage, target, python):
     version = f"{sys.version_info.major}{sys.version_info.minor}"
     lib = python / "Lib"
-    if sys.platform != "win32" or struct.calcsize("P") != 8 or not lib.is_dir():
-        raise SystemExit("Use a full Windows x64 CPython installation to build.")
     excluded = {"__pycache__", "test", "tests", "site-packages", "tkinter", "idlelib", "ensurepip",
                 "turtledemo", "venv", "lib2to3", "curses", "__phello__"}
     pure = io.BytesIO()
     with ZipFile(pure, "w", ZIP_DEFLATED) as std:
         for path in sorted(lib.rglob("*.py")):
             rel = path.relative_to(lib)
-            if not set(rel.parts) & excluded:
+            if rel != Path("ssl.py") and not set(rel.parts) & excluded:
                 std.write(path, rel.as_posix())
-    target.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(target, "w", ZIP_DEFLATED) as output:
+        for name in ("WorkJournal.exe", *WEBVIEW_ASSETS.values()):
+            output.write(stage / name, name)
         for path in sorted(root.iterdir()):
             if path.is_file() and path.name != "sample.py" and path.suffix in {".py", ".ps1", ".md", ".txt", ".cmd"}:
                 if path.suffix == ".cmd":
                     output.writestr(path.name, path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
                 else:
                     output.write(path, path.name)
-        for folder in ("web", "tests", "skills/work-journal"):
+        for folder in ("desktop", "web", "tests", "skills/work-journal"):
             for path in sorted((root / folder).rglob("*")):
                 if path.is_file() and "__pycache__" not in path.parts:
                     output.write(path, path.relative_to(root).as_posix())
         for name in ("python.exe", "pythonw.exe", "python3.dll", f"python{version}.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"):
             output.write(python / name, "runtime/" + name)
         output.writestr(f"runtime/python{version}.zip", pure.getvalue(), compress_type=ZIP_STORED)
-        output.writestr(f"runtime/python{version}._pth", f"python{version}.zip\nDLLs\n.\n..\n")
+        # Some Windows runtimes load their CA policy beside ssl.py via a real filesystem path.
+        output.write(lib / "ssl.py", "runtime/Lib/ssl.py")
+        ca_policy = lib / "codex-rejected-cas.pem"
+        if ca_policy.is_file():
+            output.write(ca_policy, "runtime/Lib/" + ca_policy.name)
+        output.writestr(f"runtime/python{version}._pth", f"python{version}.zip\nLib\nDLLs\n.\n..\n")
         for path in sorted((python / "DLLs").iterdir()):
             if path.suffix.lower() in {".dll", ".pyd"} and not path.name.startswith(("_test", "_ctypes_test", "_tkinter", "tcl", "tk86")):
                 output.write(path, "runtime/DLLs/" + path.name)
 
 
+def build(target, sdk=None):
+    root = Path(__file__).resolve().parent
+    python = Path(sys.base_prefix)
+    if sysconfig.get_platform() != "win-amd64" or not (python / "Lib").is_dir():
+        raise SystemExit("Use a full Windows x64 CPython installation to build.")
+    if not (root / "windows_host.py").is_file():
+        raise SystemExit("Missing windows_host.py for the Windows launchers.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as stage:
+        compile_desktop(root, Path(stage), sdk)
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as tmp:
+            archive = Path(tmp.name)
+        try:
+            write_package(root, Path(stage), archive, python)
+            archive.replace(target)
+        finally:
+            archive.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    build(parser.parse_args().output.resolve())
+    parser.add_argument("--webview2-sdk", type=Path, metavar="NUPKG",
+                        help=f"build offline using Microsoft.Web.WebView2 {WEBVIEW_VERSION}")
+    args = parser.parse_args()
+    build(args.output.resolve(), args.webview2_sdk)

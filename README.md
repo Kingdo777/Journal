@@ -30,9 +30,24 @@
 
 如需在容器里使用 Codex 采集，可向脚本传入 Docker 的 `--mount` 参数，将会话目录只读挂载到 `/codex/sessions`，并将所选项目目录只读挂载到与主机相同的绝对路径。
 
-## Windows 启动
+## Windows x64 启动
 
-解压整个压缩包到可写文件夹，双击 **start-journal.cmd**。Windows x64 发行包自带 Python 运行环境。浏览器会打开工作手记。使用期间保持启动窗口运行，结束时按 Ctrl+C 或关闭窗口。
+把整个 `WorkJournal-Windows-x64.zip` 解压到本机可写文件夹。发行包自带 Python。桌面和网站两种模式都包含任务、周计划、进展、附件、报告和工作助手。
+
+| 模式 | 双击入口 | 如何关闭 |
+| --- | --- | --- |
+| 桌面应用 | `WorkJournal.exe` | 关闭工作手记窗口。 |
+| 网站 | `start-journal.cmd` | 在启动终端按 Ctrl+C，或关闭该终端。 |
+
+从同一数据目录启动时，两种模式可以同时使用。关闭最后一个入口后，共用的后台服务自动退出。桌面模式默认也能连接本机 3002 端口上已单独启动的工作手记网站（例如 Docker）；这种情况下服务由原启动程序管理。若需指定数据库目录，两种入口均可传入 `--data-dir "D:\JournalData"`。任务、附件和模型配置保存在数据库中，助手对话历史分别保存在浏览器和桌面应用的本地存储中。
+
+桌面窗口使用 Microsoft Edge WebView2。如果首次启动提示缺少运行时，安装 Evergreen Runtime 后再次打开程序即可。[微软 WebView2 下载页](https://developer.microsoft.com/microsoft-edge/webview2/)
+
+从源码打包时，在 Windows x64 上使用完整的 64 位 Python 3.9+ 和 .NET Framework 4.8。下面的命令会下载并校验指定版本的 WebView2 SDK，编译桌面程序，并将两个入口写入同一个 ZIP。已有匹配的 SDK 包时，可通过 `--webview2-sdk 文件路径.nupkg` 离线构建。
+
+```powershell
+py -3 build_windows.py release/WorkJournal-Windows-x64.zip
+```
 
 ## 开始使用
 

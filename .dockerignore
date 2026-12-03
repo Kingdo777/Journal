@@ -1,6 +1,7 @@
 **
 !/*.py
 /build_windows.py
+/windows_host.py
 /sample.py
 !system_prompt.txt
 !web/
