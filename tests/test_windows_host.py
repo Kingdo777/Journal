@@ -91,6 +91,9 @@ class WindowsHostTests(unittest.TestCase):
             line = first_line.get(timeout=25)
         except Empty:
             self.fail(f"{args} did not report a startup result")
+        if line.startswith("Traceback "):
+            process.wait(timeout=10)
+            self.fail(line + "\n" + process.stdout.read())
         return process, line
 
     def launch(self, mode, data=None):

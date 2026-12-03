@@ -65,11 +65,12 @@ def start_update_checks(root):
 def use_release_modules(root, app):
     # Embedded Python adds the install root through its python._pth file. An
     # updated release must not pick up an old or removed module from that path.
-    sys.path[:] = [str(app)] + [path for path in sys.path if Path(os.path.abspath(path)) not in (root, app)]
+    # TEMP and sys.path can use an 8.3 alias for the same Windows directory.
+    sys.path[:] = [str(app)] + [path for path in sys.path if Path(path).resolve() not in (root, app)]
     if app != root:
         for name in ("windows_launcher", "windows_kernel"):
             loaded = sys.modules.get(name)
-            if loaded is not None and Path(loaded.__file__).parent == root:
+            if loaded is not None and Path(loaded.__file__).resolve().parent == root:
                 del sys.modules[name]
 
 
