@@ -32,7 +32,7 @@
 
 ## Windows x64 启动
 
-把整个 `WorkJournal-Windows-x64.zip` 解压到本机可写文件夹。发行包自带 Python。桌面和网站两种模式都包含任务、周计划、进展、附件、报告和工作助手。
+将整个 `WorkJournal-Windows-x64-offline.zip` 解压到 Windows 10 22H2 或 Windows 11 x64 的本机可写文件夹。发行包内含 Python、SQLite、网站资源和桌面窗口使用的 WebView2 引擎，可离线启动。两种模式都包含任务、周计划、进展、附件、报告和工作助手。
 
 | 模式 | 双击入口 | 如何关闭 |
 | --- | --- | --- |
@@ -41,12 +41,14 @@
 
 从同一数据目录启动时，两种模式可以同时使用。关闭最后一个入口后，共用的后台服务自动退出。桌面模式默认也能连接本机 3002 端口上已单独启动的工作手记网站（例如 Docker）；这种情况下服务由原启动程序管理。若需指定数据库目录，两种入口均可传入 `--data-dir "D:\JournalData"`。任务、附件和模型配置保存在数据库中，助手对话历史分别保存在浏览器和桌面应用的本地存储中。
 
-桌面窗口使用 Microsoft Edge WebView2。如果首次启动提示缺少运行时，安装 Evergreen Runtime 后再次打开程序即可。[微软 WebView2 下载页](https://developer.microsoft.com/microsoft-edge/webview2/)
+桌面窗口从包内的 `runtime/webview2` 加载引擎，请从本机磁盘启动。任务、进展、附件和基础报告可离线使用。工作助手和报告的 AI 润色使用你配置的模型服务，模型本身需另行提供。
 
-从源码打包时，在 Windows x64 上使用完整的 64 位 Python 3.9+ 和 .NET Framework 4.8。下面的命令会下载并校验指定版本的 WebView2 SDK，编译桌面程序，并将两个入口写入同一个 ZIP。已有匹配的 SDK 包时，可通过 `--webview2-sdk 文件路径.nupkg` 离线构建。
+使用桌面模式前请阅读并同意随包的 [WebView2 固定版许可条款](desktop/WebView2-Runtime-Terms.html)。该引擎包含默认开启的 Microsoft Defender SmartScreen，会按微软说明收集用户信息并发送给微软。[微软隐私声明](https://aka.ms/privacy) · [Edge 隐私白皮书](https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper#smartscreen)
+
+从源码打包时，在 Windows x64 上使用完整的 64 位 Python 3.9+ 和 .NET Framework 4.8。从微软获取 WebView2 Fixed Version Runtime 158.0.4370.45 x64 的 CAB 文件后，运行下面的命令。脚本校验 CAB，取得并校验 SDK，编译桌面程序，再把两个入口和运行时写入 ZIP。如果已下载 Microsoft.Web.WebView2 1.0.2903.40 的 NuGet 包，可追加 `--webview2-sdk 文件路径.nupkg` 离线构建。随包引擎通过新版发行包升级。[微软 Fixed Version 部署说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#the-fixed-version-runtime-distribution-mode)
 
 ```powershell
-py -3 build_windows.py release/WorkJournal-Windows-x64.zip
+py -3 build_windows.py release/WorkJournal-Windows-x64-offline.zip --webview2-runtime Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64.cab
 ```
 
 ## 开始使用

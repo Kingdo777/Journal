@@ -23,6 +23,31 @@ WEBVIEW_ASSETS = {
     "LICENSE.txt": "WebView2-LICENSE.txt",
 }
 
+FIXED_VERSION = "158.0.4370.45"
+FIXED_NAME = f"Microsoft.WebView2.FixedVersionRuntime.{FIXED_VERSION}.x64"
+FIXED_SHA256 = "a7d41bc8b51f5594130113c8e218742a2762fbc74c4ee4c2a4e59b9ec172aff5"
+
+
+def unpack_browser(stage, cabinet):
+    digest = hashlib.sha256()
+    with cabinet.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != FIXED_SHA256:
+        raise SystemExit(f"Expected the official {FIXED_NAME}.cab (SHA-256 {FIXED_SHA256}).")
+
+    extracted = stage / "browser"
+    extracted.mkdir()
+    expand = Path(os.environ["SystemRoot"]) / "System32/expand.exe"
+    subprocess.run([str(expand), str(cabinet.resolve()), "-F:*", str(extracted)], check=True,
+                   stdout=subprocess.DEVNULL)
+    browser = extracted / FIXED_NAME
+    if not browser.is_dir():
+        browser = extracted
+    if not (browser / "msedgewebview2.exe").is_file():
+        raise SystemExit("The extracted Fixed Version Runtime is incomplete.")
+    return browser
+
 
 def compile_desktop(root, stage, sdk):
     compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -48,7 +73,7 @@ def compile_desktop(root, stage, sdk):
     ], cwd=stage, check=True)
 
 
-def write_package(root, stage, target, python):
+def write_package(root, stage, target, python, browser):
     version = f"{sys.version_info.major}{sys.version_info.minor}"
     lib = python / "Lib"
     excluded = {"__pycache__", "test", "tests", "site-packages", "tkinter", "idlelib", "ensurepip",
@@ -62,6 +87,9 @@ def write_package(root, stage, target, python):
     with ZipFile(target, "w", ZIP_DEFLATED) as output:
         for name in ("WorkJournal.exe", *WEBVIEW_ASSETS.values()):
             output.write(stage / name, name)
+        for path in sorted(browser.rglob("*")):
+            if path.is_file():
+                output.write(path, "runtime/webview2/" + path.relative_to(browser).as_posix())
         for path in sorted(root.iterdir()):
             if path.is_file() and path.name != "sample.py" and path.suffix in {".py", ".ps1", ".md", ".txt", ".cmd"}:
                 if path.suffix == ".cmd":
@@ -86,7 +114,7 @@ def write_package(root, stage, target, python):
                 output.write(path, "runtime/DLLs/" + path.name)
 
 
-def build(target, sdk=None):
+def build(target, sdk, cabinet):
     root = Path(__file__).resolve().parent
     python = Path(sys.base_prefix)
     if sysconfig.get_platform() != "win-amd64" or not (python / "Lib").is_dir():
@@ -94,12 +122,14 @@ def build(target, sdk=None):
     if not (root / "windows_host.py").is_file():
         raise SystemExit("Missing windows_host.py for the Windows launchers.")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as stage:
-        compile_desktop(root, Path(stage), sdk)
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory)
+        compile_desktop(root, stage, sdk)
+        browser = unpack_browser(stage, cabinet)
         with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as tmp:
             archive = Path(tmp.name)
         try:
-            write_package(root, Path(stage), archive, python)
+            write_package(root, stage, archive, python, browser)
             archive.replace(target)
         finally:
             archive.unlink(missing_ok=True)
@@ -110,5 +140,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--webview2-sdk", type=Path, metavar="NUPKG",
                         help=f"build offline using Microsoft.Web.WebView2 {WEBVIEW_VERSION}")
+    parser.add_argument("--webview2-runtime", type=Path, metavar="CAB", required=True,
+                        help=f"use the local Microsoft WebView2 Fixed Version {FIXED_VERSION} x64 cabinet")
     args = parser.parse_args()
-    build(args.output.resolve(), args.webview2_sdk)
+    build(args.output.resolve(), args.webview2_sdk, args.webview2_runtime)

@@ -3,6 +3,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -83,11 +86,56 @@ internal sealed class WorkJournal : Form
         return Process.Start(start);
     }
 
+    private static string PackagedBrowserFolder()
+    {
+        string folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime", "webview2");
+        if (new Uri(folder).IsUnc || new DriveInfo(Path.GetPathRoot(folder)).DriveType == DriveType.Network)
+            throw new InvalidOperationException("请将完整发行包解压到本机磁盘，再打开桌面应用。");
+        if (!File.Exists(Path.Combine(folder, "msedgewebview2.exe")))
+            throw new FileNotFoundException("缺少包内 WebView2 运行时，请重新完整解压发行包。");
+
+        // Unpackaged Win32 apps on Windows 10 need to let the sandboxed renderer read the Fixed Runtime.
+        Version os = Environment.OSVersion.Version;
+        if (os.Major == 10 && os.Build < 22000)
+            PrepareRendererAccess(folder);
+        // WebView2 checks the process environment before the CreateAsync argument.
+        Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", folder);
+        return folder;
+    }
+
+    private static void PrepareRendererAccess(string folder)
+    {
+        const FileSystemRights rights = FileSystemRights.ReadAndExecute;
+        const InheritanceFlags children = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        try
+        {
+            var security = Directory.GetAccessControl(folder, AccessControlSections.Access);
+            var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>();
+            bool changed = false;
+            foreach (string sid in new[] { "S-1-15-2-2", "S-1-15-2-1" })
+            {
+                var identity = new SecurityIdentifier(sid);
+                if (rules.Any(rule => identity.Equals(rule.IdentityReference) &&
+                    rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & rights) == rights &&
+                    (rule.InheritanceFlags & children) == children && rule.PropagationFlags == PropagationFlags.None)) continue;
+                security.AddAccessRule(new FileSystemAccessRule(identity, rights, children,
+                                                               PropagationFlags.None, AccessControlType.Allow));
+                changed = true;
+            }
+            if (changed) Directory.SetAccessControl(folder, security);
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            throw new InvalidOperationException("无法为 WebView2 设置运行权限，请将发行包解压到当前用户可写的本机 NTFS 文件夹。", error);
+        }
+    }
+
     protected override async void OnShown(EventArgs args)
     {
         base.OnShown(args);
         try
         {
+            string runtime = PackagedBrowserFolder();
             helper = StartHelper();
             string response = await helper.StandardOutput.ReadLineAsync();
             if (closing) return;
@@ -102,7 +150,7 @@ internal sealed class WorkJournal : Form
             status.BringToFront();
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                           "WorkJournal", "WebView2");
-            var environment = await CoreWebView2Environment.CreateAsync(null, profile, null);
+            var environment = await CoreWebView2Environment.CreateAsync(runtime, profile, null);
             if (closing) return;
             await browser.EnsureCoreWebView2Async(environment);
             if (closing) return;
@@ -124,7 +172,7 @@ internal sealed class WorkJournal : Form
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            Fail("请安装 Microsoft Edge WebView2 Evergreen 运行时（x64），然后重新打开工作手记。");
+            Fail("包内 WebView2 运行时无法启动，请将完整发行包重新解压到本机磁盘后再试。");
         }
         catch (Exception error)
         {

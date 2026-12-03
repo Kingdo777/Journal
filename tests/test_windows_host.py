@@ -57,7 +57,7 @@ class WindowsHostTests(unittest.TestCase):
         self.python = Path(sys.executable)
         if any(self.python.parent.glob("python*._pth")):
             # The portable interpreter resolves application imports relative to its own runtime.
-            shutil.copytree(self.python.parent, self.app / "runtime")
+            shutil.copytree(self.python.parent, self.app / "runtime", ignore=shutil.ignore_patterns("webview2"))
             self.python = self.app / "runtime" / self.python.name
         for source in ROOT.glob("*.py"):
             shutil.copyfile(source, self.app / source.name)
