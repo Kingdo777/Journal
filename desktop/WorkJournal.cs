@@ -185,6 +185,7 @@ internal sealed class WorkJournal : Form
             await browser.EnsureCoreWebView2Async(environment);
             if (closing) return;
             var core = browser.CoreWebView2;
+            core.Settings.IsStatusBarEnabled = false;
             core.NavigationStarting += OnNavigationStarting;
             core.NewWindowRequested += OnNewWindowRequested;
             core.PermissionRequested += OnPermissionRequested;
