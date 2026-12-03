@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -49,10 +50,7 @@ def unpack_browser(stage, cabinet):
     return browser
 
 
-def compile_desktop(root, stage, sdk):
-    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    if not compiler.is_file():
-        raise SystemExit("Install .NET Framework 4.8 to build the desktop launcher.")
+def prepare_sdk(stage, sdk):
     if sdk:
         package = sdk.read_bytes()
     else:
@@ -64,16 +62,41 @@ def compile_desktop(root, stage, sdk):
         for source, filename in WEBVIEW_ASSETS.items():
             (stage / filename).write_bytes(archive.read(source))
 
+
+def compile_desktop(root, stage, use_system_webview2, output_name):
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    if not compiler.is_file():
+        raise SystemExit("Install .NET Framework 4.8 to build the desktop launcher.")
     subprocess.run([
         str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
-        "/out:WorkJournal.exe", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+        *(["/define:SYSTEM_WEBVIEW2"] if use_system_webview2 else []),
+        f"/out:{output_name}", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
         "/reference:Microsoft.Web.WebView2.Core.dll", "/reference:Microsoft.Web.WebView2.WinForms.dll",
         f"/win32icon:{root / 'desktop/WorkJournal.ico'}",
         f"/win32manifest:{root / 'desktop/app.manifest'}", str(root / "desktop/WorkJournal.cs"),
     ], cwd=stage, check=True)
 
 
-def write_package(root, stage, target, python, browser):
+def write_resources(archive, root, folders):
+    for folder in folders:
+        for path in sorted((root / folder).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                archive.write(path, path.relative_to(root).as_posix())
+
+
+def write_update(root, stage, target):
+    # Both editions reuse the interpreter and browser runtime in the user's install.
+    with ZipFile(target, "w", ZIP_DEFLATED) as output:
+        for name in ("WorkJournal-lite.exe", "WorkJournal-offline.exe", *WEBVIEW_ASSETS.values()):
+            output.write(stage / name, name)
+        for path in sorted(root.glob("*.py")):
+            if path.name not in {"sample.py", "build_windows.py"}:
+                output.write(path, path.name)
+        output.write(root / "system_prompt.txt", "system_prompt.txt")
+        write_resources(output, root, ("web", "skills/work-journal"))
+
+
+def write_package(root, stage, target, python, browser, build_number):
     version = f"{sys.version_info.major}{sys.version_info.minor}"
     lib = python / "Lib"
     excluded = {"__pycache__", "test", "tests", "site-packages", "tkinter", "idlelib", "ensurepip",
@@ -85,21 +108,21 @@ def write_package(root, stage, target, python, browser):
             if rel != Path("ssl.py") and not set(rel.parts) & excluded:
                 std.write(path, rel.as_posix())
     with ZipFile(target, "w", ZIP_DEFLATED) as output:
+        edition = "offline" if browser is not None else "lite"
+        output.writestr("journal-install.json", json.dumps({"edition": edition, "build": build_number}))
         for name in ("WorkJournal.exe", *WEBVIEW_ASSETS.values()):
             output.write(stage / name, name)
-        for path in sorted(browser.rglob("*")):
-            if path.is_file():
-                output.write(path, "runtime/webview2/" + path.relative_to(browser).as_posix())
+        if browser is not None:
+            for path in sorted(browser.rglob("*")):
+                if path.is_file():
+                    output.write(path, "runtime/webview2/" + path.relative_to(browser).as_posix())
         for path in sorted(root.iterdir()):
             if path.is_file() and path.name != "sample.py" and path.suffix in {".py", ".ps1", ".md", ".txt", ".cmd"}:
                 if path.suffix == ".cmd":
                     output.writestr(path.name, path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
                 else:
                     output.write(path, path.name)
-        for folder in ("desktop", "web", "tests", "skills/work-journal"):
-            for path in sorted((root / folder).rglob("*")):
-                if path.is_file() and "__pycache__" not in path.parts:
-                    output.write(path, path.relative_to(root).as_posix())
+        write_resources(output, root, ("desktop", "web", "tests", "skills/work-journal"))
         for name in ("python.exe", "pythonw.exe", "python3.dll", f"python{version}.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"):
             output.write(python / name, "runtime/" + name)
         output.writestr(f"runtime/python{version}.zip", pure.getvalue(), compress_type=ZIP_STORED)
@@ -114,7 +137,7 @@ def write_package(root, stage, target, python, browser):
                 output.write(path, "runtime/DLLs/" + path.name)
 
 
-def build(target, sdk, cabinet):
+def build(target, sdk, cabinet, update_payload=False, build_number=0):
     root = Path(__file__).resolve().parent
     python = Path(sys.base_prefix)
     if sysconfig.get_platform() != "win-amd64" or not (python / "Lib").is_dir():
@@ -124,12 +147,18 @@ def build(target, sdk, cabinet):
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         stage = Path(directory)
-        compile_desktop(root, stage, sdk)
-        browser = unpack_browser(stage, cabinet)
+        prepare_sdk(stage, sdk)
         with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as tmp:
             archive = Path(tmp.name)
         try:
-            write_package(root, stage, archive, python, browser)
+            if update_payload:
+                for edition in ("lite", "offline"):
+                    compile_desktop(root, stage, edition == "lite", f"WorkJournal-{edition}.exe")
+                write_update(root, stage, archive)
+            else:
+                compile_desktop(root, stage, cabinet is None, "WorkJournal.exe")
+                browser = unpack_browser(stage, cabinet) if cabinet is not None else None
+                write_package(root, stage, archive, python, browser, build_number)
             archive.replace(target)
         finally:
             archive.unlink(missing_ok=True)
@@ -140,7 +169,16 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--webview2-sdk", type=Path, metavar="NUPKG",
                         help=f"build offline using Microsoft.Web.WebView2 {WEBVIEW_VERSION}")
-    parser.add_argument("--webview2-runtime", type=Path, metavar="CAB", required=True,
-                        help=f"use the local Microsoft WebView2 Fixed Version {FIXED_VERSION} x64 cabinet")
+    parser.add_argument("--build-number", type=int, default=0, metavar="N",
+                        help="installed release build ID (GitHub Actions run ID), default 0")
+    runtime = parser.add_mutually_exclusive_group(required=True)
+    runtime.add_argument("--webview2-runtime", type=Path, metavar="CAB",
+                         help=f"bundle the Microsoft WebView2 Fixed Version {FIXED_VERSION} x64 cabinet")
+    runtime.add_argument("--system-webview2", action="store_true",
+                         help="build the smaller desktop and website package using Windows' WebView2 Runtime")
+    runtime.add_argument("--update-payload", action="store_true",
+                         help="build a shared app-only update for existing desktop and website installations")
     args = parser.parse_args()
-    build(args.output.resolve(), args.webview2_sdk, args.webview2_runtime)
+    if args.build_number < 0:
+        parser.error("--build-number must be nonnegative")
+    build(args.output.resolve(), args.webview2_sdk, args.webview2_runtime, args.update_payload, args.build_number)

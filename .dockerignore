@@ -2,6 +2,9 @@
 !/*.py
 /build_windows.py
 /windows_host.py
+/windows_kernel.py
+/windows_launcher.py
+/journal_update.py
 /sample.py
 !system_prompt.txt
 !web/

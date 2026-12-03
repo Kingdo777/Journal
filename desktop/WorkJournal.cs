@@ -34,6 +34,18 @@ internal sealed class WorkJournal : Form
             else if (args.Length != 0)
                 throw new ArgumentException("用法：WorkJournal.exe [--data-dir 数据目录]");
 
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            bool selected = Environment.GetEnvironmentVariable("WORKJOURNAL_GUI_SELECTED") == "1";
+            Environment.SetEnvironmentVariable("WORKJOURNAL_GUI_SELECTED", null);
+            if (!selected && File.Exists(Path.Combine(root, "journal-install.json")))
+            {
+                using (Process.Start(new ProcessStartInfo {
+                    FileName = Path.Combine(root, "runtime", "pythonw.exe"),
+                    Arguments = "-B windows_launcher.py gui" + DataArgument(dataDirectory),
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                })) { }
+                return 0;
+            }
             using (var window = new WorkJournal(dataDirectory))
             {
                 Application.Run(window);
@@ -64,19 +76,25 @@ internal sealed class WorkJournal : Form
         Controls.Add(status);
     }
 
+    private static string InstallRoot()
+    {
+        return Environment.GetEnvironmentVariable("WORKJOURNAL_INSTALL_ROOT") ?? AppDomain.CurrentDomain.BaseDirectory;
+    }
+
+    private static string DataArgument(string path)
+    {
+        if (path == null) return "";
+        // GetFullPath rejects embedded quotes. Double trailing backslashes before a closing quote.
+        int trailing = path.Length - path.TrimEnd('\\').Length;
+        return " --data-dir \"" + path + new string('\\', trailing) + "\"";
+    }
+
     private Process StartHelper()
     {
-        string root = AppDomain.CurrentDomain.BaseDirectory;
-        string arguments = "-B windows_host.py desktop --parent " + Process.GetCurrentProcess().Id;
-        if (dataDirectory != null)
-        {
-            // GetFullPath rejects embedded quotes. Double trailing backslashes before a closing quote.
-            int trailing = dataDirectory.Length - dataDirectory.TrimEnd('\\').Length;
-            arguments += " --data-dir \"" + dataDirectory + new string('\\', trailing) + "\"";
-        }
         var start = new ProcessStartInfo {
-            FileName = Path.Combine(root, "runtime", "pythonw.exe"),
-            Arguments = arguments, WorkingDirectory = root,
+            FileName = Path.Combine(InstallRoot(), "runtime", "pythonw.exe"),
+            Arguments = "-B windows_host.py desktop --parent " + Process.GetCurrentProcess().Id + DataArgument(dataDirectory),
+            WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true,
             StandardOutputEncoding = new UTF8Encoding(false)
@@ -86,9 +104,17 @@ internal sealed class WorkJournal : Form
         return Process.Start(start);
     }
 
-    private static string PackagedBrowserFolder()
+#if SYSTEM_WEBVIEW2
+    private const string BrowserUnavailable = "轻量版需要系统的 Microsoft Edge WebView2 运行时。可使用完整离线包，或双击 start-journal.cmd 打开网站版。";
+    private static string BrowserFolder()
     {
-        string folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime", "webview2");
+        return null; // The WebView2 SDK discovers the installed Evergreen Runtime.
+    }
+#else
+    private const string BrowserUnavailable = "包内 WebView2 运行时无法启动，请将完整发行包重新解压到本机磁盘后再试。";
+    private static string BrowserFolder()
+    {
+        string folder = Path.Combine(InstallRoot(), "runtime", "webview2");
         if (new Uri(folder).IsUnc || new DriveInfo(Path.GetPathRoot(folder)).DriveType == DriveType.Network)
             throw new InvalidOperationException("请将完整发行包解压到本机磁盘，再打开桌面应用。");
         if (!File.Exists(Path.Combine(folder, "msedgewebview2.exe")))
@@ -130,12 +156,14 @@ internal sealed class WorkJournal : Form
         }
     }
 
+#endif
+
     protected override async void OnShown(EventArgs args)
     {
         base.OnShown(args);
         try
         {
-            string runtime = PackagedBrowserFolder();
+            string runtime = BrowserFolder();
             helper = StartHelper();
             string response = await helper.StandardOutput.ReadLineAsync();
             if (closing) return;
@@ -172,7 +200,7 @@ internal sealed class WorkJournal : Form
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            Fail("包内 WebView2 运行时无法启动，请将完整发行包重新解压到本机磁盘后再试。");
+            Fail(BrowserUnavailable);
         }
         catch (Exception error)
         {

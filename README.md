@@ -32,7 +32,12 @@
 
 ## Windows x64 启动
 
-将整个 `WorkJournal-Windows-x64-offline.zip` 解压到 Windows 10 22H2 或 Windows 11 x64 的本机可写文件夹。发行包内含 Python、SQLite、网站资源和桌面窗口使用的 WebView2 引擎，可离线启动。两种模式都包含任务、周计划、进展、附件、报告和工作助手。
+Windows 10 22H2 和 Windows 11 x64 可选以下发行包，完整解压到本机可写文件夹即可。两个包都包含 Python、SQLite 和同一套桌面与网站功能。
+
+| 发行包 | 压缩大小 | 桌面窗口使用的引擎 |
+| --- | --- | --- |
+| `WorkJournal-Windows-x64-lite.zip` | 约 11 MB | 电脑上已安装的 Microsoft Edge WebView2 Runtime |
+| `WorkJournal-Windows-x64-offline.zip` | 约 450 MB | 包内自带的固定版 WebView2 |
 
 | 模式 | 双击入口 | 如何关闭 |
 | --- | --- | --- |
@@ -41,15 +46,26 @@
 
 从同一数据目录启动时，两种模式可以同时使用。关闭最后一个入口后，共用的后台服务自动退出。桌面模式默认也能连接本机 3002 端口上已单独启动的工作手记网站（例如 Docker）；这种情况下服务由原启动程序管理。若需指定数据库目录，两种入口均可传入 `--data-dir "D:\JournalData"`。任务、附件和模型配置保存在数据库中，助手对话历史分别保存在浏览器和桌面应用的本地存储中。
 
-桌面窗口从包内的 `runtime/webview2` 加载引擎，请从本机磁盘启动。任务、进展、附件和基础报告可离线使用。工作助手和报告的 AI 润色使用你配置的模型服务，模型本身需另行提供。
+完整离线包从本机磁盘的 `runtime/webview2` 加载桌面引擎。网站模式使用默认浏览器。任务、进展、附件和基础报告可离线使用。工作助手和报告的 AI 润色使用你配置的模型服务，模型本身需另行提供。
 
-使用桌面模式前请阅读并同意随包的 [WebView2 固定版许可条款](desktop/WebView2-Runtime-Terms.html)。该引擎包含默认开启的 Microsoft Defender SmartScreen，会按微软说明收集用户信息并发送给微软。[微软隐私声明](https://aka.ms/privacy) · [Edge 隐私白皮书](https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper#smartscreen)
+使用完整离线包的桌面模式前请阅读并同意随包的 [WebView2 固定版许可条款](desktop/WebView2-Runtime-Terms.html)。该引擎包含默认开启的 Microsoft Defender SmartScreen，会按微软说明收集用户信息并发送给微软。[微软隐私声明](https://aka.ms/privacy) · [Edge 隐私白皮书](https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper#smartscreen)
 
-从源码打包时，在 Windows x64 上使用完整的 64 位 Python 3.9+ 和 .NET Framework 4.8。从微软获取 WebView2 Fixed Version Runtime 158.0.4370.45 x64 的 CAB 文件后，运行下面的命令。脚本校验 CAB，取得并校验 SDK，编译桌面程序，再把两个入口和运行时写入 ZIP。如果已下载 Microsoft.Web.WebView2 1.0.2903.40 的 NuGet 包，可追加 `--webview2-sdk 文件路径.nupkg` 离线构建。随包引擎通过新版发行包升级。[微软 Fixed Version 部署说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#the-fixed-version-runtime-distribution-mode)
+从源码打包时，在 Windows x64 上使用完整的 64 位 Python 3.9+ 和 .NET Framework 4.8。下面两条命令分别构建轻量包和完整离线包。构建完整离线包需从微软获取指定版本的 CAB 文件，脚本会校验该文件。两种构建都会取得并校验 WebView2 SDK，如果已下载 Microsoft.Web.WebView2 1.0.2903.40 的 NuGet 包，可追加 `--webview2-sdk 文件路径.nupkg` 离线构建。随包引擎通过新版发行包升级。[微软 Fixed Version 部署说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#the-fixed-version-runtime-distribution-mode)
 
 ```powershell
+py -3 build_windows.py release/WorkJournal-Windows-x64-lite.zip --system-webview2
 py -3 build_windows.py release/WorkJournal-Windows-x64-offline.zip --webview2-runtime Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64.cab
 ```
+
+### Windows 自动更新
+
+启动 Windows 版后，工作手记会在后台检查更新，持续运行期间每六小时再检查一次。可以照常记录工作。在「设置」看到“新版本已就绪”时，关闭所有工作手记桌面窗口和网站启动终端，再从原入口打开即可。断网时仍可使用已安装的版本。
+
+更新来自项目的私有 GitHub 仓库。已通过 Git Credential Manager 登录且有该仓库读取权限的电脑可以直接更新。其他电脑可为当前用户设置环境变量 `WORKJOURNAL_UPDATE_TOKEN`，使用仅授权该仓库且具有 `Contents: read` 权限的 GitHub 令牌，重新打开工作手记后生效。更新状态和连接失败的原因可在「设置」查看。
+
+旧版用户只需关闭工作手记一次，把对应版本的 `WorkJournal-enable-updates-lite.zip` 或 `WorkJournal-enable-updates-offline.zip` 解压覆盖到原有 `WorkJournal.exe` 所在目录，然后重新打开。补丁适用于本项目之前发布的 Windows x64 便携包。工作记录、附件和模型配置沿用既有的数据目录。
+
+推送到 `main` 后，GitHub Actions 会在 Windows 上运行测试，通过后发布 `journal-v<构建编号>`。轻量版和完整离线版共用同一个应用更新包。它包含桌面程序、服务端和网页资源，复用本机的 Python 和 WebView2。客户端核对 GitHub 发布的 SHA-256 校验值后，把新版本放到安装目录的 `.journal-updates` 中。
 
 ## 开始使用
 

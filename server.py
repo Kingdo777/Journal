@@ -12,10 +12,17 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import sys
 from threading import Event, Lock, Thread, Timer
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 import uuid
 import webbrowser
+
+# Previously installed scheduled tasks and shortcuts still invoke this stable file.
+if (__name__ == "__main__" and os.name == "nt" and not os.environ.get("WORKJOURNAL_INSTALL_ROOT")
+        and Path(__file__).with_name("journal-install.json").is_file()):
+    from windows_launcher import launch
+    raise SystemExit(launch(Path(__file__).resolve().parent, "server", sys.argv[1:]))
 
 import assistant_service
 import collector
@@ -35,6 +42,8 @@ INITIALIZED = set()
 def data_directory(root, override=None):
     if override:
         return Path(override).expanduser().resolve()
+    if os.name == "nt" and os.environ.get("WORKJOURNAL_INSTALL_ROOT"):
+        root = Path(os.environ["WORKJOURNAL_INSTALL_ROOT"])
     portable = root / "data"
     if os.name != "nt" or not root.drive.startswith("\\\\"):
         return portable
@@ -151,6 +160,12 @@ class Request(BaseHTTPRequestHandler):
         path = unquote(parts.path)
         if path == "/api/health":
             return self.respond(200, {"app": "work-journal", "today": domain._today().isoformat(), "version": "1.0"})
+        if path == "/api/update-status":
+            install = os.environ.get("WORKJOURNAL_INSTALL_ROOT")
+            if os.name != "nt" or not install:
+                return self.respond(200, {"enabled": False})
+            from journal_update import get_update_status
+            return self.respond(200, get_update_status(Path(install), ROOT))
         if path.startswith("/files/"):
             if parse_qs(parts.query).get("space", ["personal"])[0] != "personal":
                 return self.respond(404, {"error": "附件不存在"})

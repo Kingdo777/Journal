@@ -217,3 +217,56 @@ class WindowsHostTests(unittest.TestCase):
             finally:
                 foreign.shutdown()
         self.assertFalse((self.app / "data" / "personal.sqlite3").exists())
+
+    def test_packaged_launch_applies_pending_build_after_last_client_and_keeps_data(self):
+        (self.app / "journal-install.json").write_text('{"build": 1, "edition": "lite"}')
+        # Exercise local selection and application imports with no external network calls.
+        (self.app / "journal_update.py").write_text("def check_for_update(root): pass\n")
+        (self.app / "web").mkdir()
+        (self.app / "web/index.html").write_text("base page")
+        updates = self.app / ".journal-updates"
+        staged = updates / "versions/2"
+        staged.mkdir(parents=True)
+        for source in self.app.glob("*.py"):
+            shutil.copyfile(source, staged / source.name)
+        shutil.copyfile(self.app / "system_prompt.txt", staged / "system_prompt.txt")
+        shutil.copytree(self.app / "skills", staged / "skills")
+        (staged / "web").mkdir()
+        (staged / "web/index.html").write_text("updated page")
+        (staged / "WorkJournal-lite.exe").touch()
+        with (staged / "domain.py").open("a", encoding="utf-8") as file:
+            file.write("\ndef _today():\n    from datetime import date\n    return date(2030, 1, 1)\n")
+
+        def website():
+            process, ready = self.start(self.app / "windows_launcher.py", "website")
+            self.assertIn(self.url, ready)
+            return process
+
+        http = build_opener(ProxyHandler({}))
+        def page():
+            with http.open(self.url, timeout=3) as response:
+                return response.read()
+
+        original = website()
+        self.assertEqual(page(), b"base page")
+        request = Request(self.url + "api/task.save", b'{"title":"Before update"}',
+                          {"Content-Type": "application/json"})
+        with http.open(request, timeout=3) as response:
+            existing = json.load(response)["id"]
+        (updates / "current").write_text("2")
+        second = website()
+        original.terminate()
+        original.wait(timeout=10)
+        self.assertEqual(page(), b"base page")
+        second.terminate()
+        second.wait(timeout=10)
+        self.assert_released()
+
+        website()
+        self.assertEqual(page(), b"updated page")
+        with http.open(self.url + "api/health", timeout=3) as response:
+            self.assertEqual(json.load(response)["today"], "2030-01-01")
+        request = Request(self.url + "api/state", b'{}', {"Content-Type": "application/json"})
+        with http.open(request, timeout=3) as response:
+            self.assertIn(existing, [task["id"] for task in json.load(response)["tasks"]])
+        self.assertFalse((staged / "data").exists())

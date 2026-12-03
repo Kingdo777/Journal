@@ -1,8 +1,6 @@
 """Share one Windows HTTP service between the console and desktop windows."""
 import argparse
-from contextlib import contextmanager, ExitStack
-import ctypes
-from ctypes import wintypes
+from contextlib import ExitStack
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -13,61 +11,12 @@ import sys
 from threading import Event, Thread
 import webbrowser
 
+# The portable python._pth normally searches the base install. Always import
+# app modules beside this exact host, including in the detached service process.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import server
-
-
-# Named kernel objects disappear when their last handle closes, including on a
-# crash. Each launcher holds a client handle; only the serving process holds ready.
-kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-
-
-def function(name, result, *arguments):
-    fn = getattr(kernel, name)
-    fn.argtypes, fn.restype = arguments, result
-    return fn
-
-
-create_event = function("CreateEventW", wintypes.HANDLE, ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR)
-open_event = function("OpenEventW", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
-create_mutex = function("CreateMutexW", wintypes.HANDLE, ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
-release_mutex = function("ReleaseMutex", wintypes.BOOL, wintypes.HANDLE)
-close_handle = function("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
-wait = function("WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
-open_process = function("OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-SYNCHRONIZE = 0x00100000
-WAIT_TIMEOUT = 258
-
-
-@contextmanager
-def handle(value):
-    if not value:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        yield value
-    finally:
-        close_handle(value)
-
-
-def event_exists(name):
-    value = open_event(SYNCHRONIZE, False, name)
-    if not value and ctypes.get_last_error() == 2:  # ERROR_FILE_NOT_FOUND
-        return False
-    with handle(value):
-        return True
-
-
-@contextmanager
-def lifecycle_lock(key):
-    with handle(create_mutex(None, False, key + "-lock")) as mutex:
-        result = wait(mutex, 60000)
-        if result == WAIT_TIMEOUT:
-            raise TimeoutError("等待工作手记服务超时，请重试。")
-        if result not in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            yield
-        finally:
-            release_mutex(mutex)
+from windows_kernel import (SYNCHRONIZE, WAIT_TIMEOUT, create_event, event_exists, handle,
+                            lifecycle_lock, open_process, wait)
 
 
 def service_key(data):
@@ -99,7 +48,14 @@ def existing_website():
 def serve(data, key):
     server.DATA = data
     with ExitStack() as resources:
+        install = os.environ.get("WORKJOURNAL_INSTALL_ROOT")
+        if install:
+            # The service can briefly outlive the last GUI or console client.
+            from windows_launcher import release_session, start_update_checks
+            resources.enter_context(release_session(Path(install)))
         httpd = resources.enter_context(server.running_server())
+        if install:
+            start_update_checks(Path(install))
         resources.enter_context(handle(create_event(None, True, False, key + "-ready")))
         # The launching client only reads our startup result, then disconnects.
         print("READY", flush=True)
@@ -138,6 +94,10 @@ def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False)
                 external = reuse_website and existing_website()
                 if not external:
                     start_service(data)
+        if external and os.environ.get("WORKJOURNAL_INSTALL_ROOT"):
+            # Independent websites (including Docker) do not check for desktop updates.
+            from windows_launcher import start_update_checks
+            start_update_checks(Path(os.environ["WORKJOURNAL_INSTALL_ROOT"]))
         closed = Event()
         if desktop_parent is not None:
             def read_until_closed():

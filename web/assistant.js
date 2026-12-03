@@ -793,7 +793,7 @@ export function renderSettings(ctx) {
   }
   const tabs=[['models','模型连接'],['preferences','助手提示词']];
   if(showCodexCollection)tabs.push(['collector','Codex 取材']);
-  return '<div class="wa-settings" id="wa-settings"><header class="wa-page-head"><h1>设置</h1></header><nav class="wa-tabs" aria-label="设置分类">'+
+  return '<div class="wa-settings" id="wa-settings"><header class="wa-page-head"><h1>设置</h1><p class="wa-update-status" data-update-status aria-live="polite" hidden></p></header><nav class="wa-tabs" aria-label="设置分类">'+
     tabs.map(([id,label])=>'<button type="button" data-wa-tab="'+id+'" class="'+(settingsUI.tab===id?'active':'')+'">'+label+'</button>').join('')+
     '</nav><div class="wa-settings-body">'+({models:modelsHTML,preferences:prefsHTML,collector:collectorHTML}[settingsUI.tab])(ctx)+'</div></div>';
 }
@@ -814,6 +814,7 @@ export function bindSettings(ctx) {
   const root=document.getElementById('wa-settings');
   if (!root || root.dataset.bound) return;
   root.dataset.bound='1';
+  refreshUpdateStatus(root.querySelector('[data-update-status]'));
   root.addEventListener('click',async e=>{
     const b=e.target.closest('button');
     if(!b) return;
@@ -851,4 +852,25 @@ export function bindSettings(ctx) {
       await ctx.refresh();ctx.toast('设置已保存');
     }catch(err){errorNote(ctx,err);}finally{if(submit)submit.disabled=false;}
   });
+}
+
+async function refreshUpdateStatus(output) {
+  if (!output.isConnected) return;
+  try {
+    const response = await fetch('/api/update-status', {cache:'no-store'});
+    if (!response.ok) return;
+    const update = await response.json();
+    if (!update.enabled || !output.isConnected) return;
+    let note = '已启用自动更新';
+    if (update.pending > update.running) {
+      note = '新版本已就绪，关闭所有工作手记窗口和网站启动终端，再打开即可更新。';
+    } else if (update.status === 'error') {
+      note = update.message || '暂时无法检查更新';
+    } else if (update.status === 'current' || update.status === 'ready') {
+      note = '已是最新版本';
+    }
+    output.textContent = (update.running ? '版本 ' + update.running : '初始版本') + ' · ' + note;
+    output.hidden = false;
+  } catch { /* A disconnected service cannot report its update status. */ }
+  if (output.isConnected) setTimeout(() => refreshUpdateStatus(output), 15000);
 }
