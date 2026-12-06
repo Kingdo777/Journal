@@ -23,7 +23,7 @@ SKILL_DIR = Path(__file__).with_name("skills") / "work-journal"
 SYSTEM_PROMPT = (Path(__file__).with_name("system_prompt.txt").read_text(encoding="utf-8") +
                  "\n" + (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[-1].strip())
 API_REFERENCE = (SKILL_DIR / "references" / "api.md").read_text(encoding="utf-8")
-PROMPT_VERSION = "v2.5"
+PROMPT_VERSION = "v2.6"
 WORK_TZ = timezone(timedelta(hours=8))
 PERIODS = {"day": "日报", "week": "周报", "month": "月报", "year": "年报"}
 STATUS_NAMES = {"active": "进行中", "paused": "挂起", "dropped": "放弃", "done": "完成"}
@@ -923,7 +923,7 @@ def _chat(db, data, trial=False, capture=False, capture_profile=None):
             text = report["text"] or f"这期{PERIODS[period]}还没有生成。可以打开工作报告，或直接说“生成{PERIODS[period]}”。"
             return _response(report["mode"], "report", text, report=report, navigation=navigation)
 
-    ctx["day_marks"] = domain.week_marks(db, day)
+    ctx["day_marks"] = domain.week_marks(db, day, effective=True)
     ctx["history_references"] = _history_references(db, history, state, ctx)
     result = _model_message(profile, message, ctx,
                             prefs["preferences"], history, interactive=True)

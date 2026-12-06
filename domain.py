@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from operator import itemgetter
 from uuid import uuid4
 
+import journal_calendar
 
 OPEN = ("active", "paused")
 STATUSES = (*OPEN, "dropped", "done")
@@ -582,11 +583,11 @@ def _mark_day(db, data):
     if day > _today():
         raise ValueError("只能标记今天或过去的日期")
     if "kind" not in data or data["kind"] not in (None, "rest", "overtime"):
-        raise ValueError("请选择休息、周末加班或撤销标记")
+        raise ValueError("请选择休息、加班或撤销标记")
     kind = data["kind"]
     day_key = day.isoformat()
-    if kind == "overtime" and day.weekday() < 5:
-        raise ValueError("周末加班只能标记在周六或周日")
+    if kind is not None and not journal_calendar.is_rest_day(day):
+        raise ValueError("当天是工作日，只能在休息日标记休息或加班。")
     if kind == "rest" and db.execute("SELECT 1 FROM entries WHERE day=? LIMIT 1", (day_key,)).fetchone():
         raise ValueError("当天已有进展，无法标记为休息")
     if kind is None:
@@ -597,10 +598,27 @@ def _mark_day(db, data):
     return {"day": day_key, "kind": kind}
 
 
-def week_marks(db, day):
-    start = _monday(day)
-    return [dict(row) for row in db.execute("SELECT day,kind FROM day_marks WHERE day BETWEEN ? AND ? ORDER BY day",
-                                            (_iso(max(start, FIRST_DAY)), _iso(min(_sunday(start), LAST_DAY))))]
+def week_marks(db, day, *, effective=False):
+    monday = _monday(day)
+    start, end = max(monday, FIRST_DAY), min(_sunday(monday), LAST_DAY, _today())
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    eligible = [d.isoformat() for d in days if journal_calendar.is_rest_day(d)]
+    if not eligible:
+        return []
+    bounds = (eligible[0], eligible[-1])
+    manual = dict(db.execute("SELECT day,kind FROM day_marks WHERE day BETWEEN ? AND ?", bounds))
+    if not effective:
+        return [{"day": d, "kind": manual[d]} for d in eligible if d in manual]
+    recorded = {row[0] for row in db.execute("SELECT DISTINCT day FROM entries WHERE day BETWEEN ? AND ?", bounds)}
+    marks = []
+    for d in eligible:
+        if d in recorded:
+            marks.append({"day": d, "kind": "overtime", "source": "progress"})
+        elif d in manual:
+            marks.append({"day": d, "kind": manual[d], "source": "manual"})
+        else:
+            marks.append({"day": d, "kind": "rest", "source": "default"})
+    return marks
 
 
 def _plan_views(db, day, tasks, task_id=None):

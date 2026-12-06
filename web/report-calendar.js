@@ -1,4 +1,4 @@
-import {MIN_YEAR, MAX_YEAR, inRange} from './date-range.js';
+import {MIN_YEAR, MAX_YEAR, inRange, calendarDay} from './date-range.js';
 
 const periods = {week: '周报', month: '月报', year: '年报'};
 const resetLabels = {week: '本周', month: '本月', year: '今年'};
@@ -92,18 +92,29 @@ function panel(ctx, report, view, workDates) {
         if (mark) hasWork = true;
         const label = monthGrid ? date.getUTCDate() : period === 'month' ? (date.getUTCMonth() + 1) + '月' : date.getUTCFullYear();
         const suffix = period === 'year' ? '年' : period === 'month' ? '月' : '';
-        return '<button type="button" class="rc-cell' + (other ? ' rc-other' : '') + (mark ? ' rc-marked' : '') +
-            '" data-rc-cell="' + value + '" aria-label="' + key + suffix + (mark ? '，有进展' : '') +
+        const schedule = monthGrid ? calendarDay(value, ctx.state.calendar_days) : null;
+        let badge = '', description = '', tooltip = '';
+        if (schedule?.kind === 'holiday' || schedule?.kind === 'workday') {
+            const holiday = schedule.kind === 'holiday';
+            description = '，' + schedule.name + (holiday ? '放假' : '调休上班');
+            tooltip = ' title="' + ctx.esc(value + description) + '"';
+            badge = '<small aria-hidden="true" class="rc-schedule rc-' + schedule.kind + '">' + (holiday ? '休' : '班') + '</small>';
+        }
+        const weekend = schedule?.kind === 'weekend' ? ' rc-weekend' : '';
+        return '<button type="button" class="rc-cell' + weekend + (other ? ' rc-other' : '') + (mark ? ' rc-marked' : '') +
+            '" data-rc-cell="' + value + '"' + tooltip + ' aria-label="' + ctx.esc(key + suffix + description) + (mark ? '，有进展' : '') +
             '" aria-pressed="' + isSelected + '"' + (isCurrent ? ' aria-current="date"' : '') +
-            ' tabindex="' + (date === tabStop ? 0 : -1) + '">' + label + '</button>';
+            ' tabindex="' + (date === tabStop ? 0 : -1) + '">' + label + badge + '</button>';
     }).join('');
     const daysOfWeek = monthGrid ? '<div class="rc-weekdays" aria-hidden="true">' +
         weekdays.map(d => '<span>' + d + '</span>').join('') + '</div>' : '';
     const heading = '<strong aria-live="polite">' + title + '</strong>';
     const navigation = period === 'year' ? heading :
         browseButton(-1, monthGrid ? '上个月' : '上一年') + heading + browseButton(1, monthGrid ? '下个月' : '下一年');
+    const pendingSchedule = monthGrid && ctx.state.calendar_years && !ctx.state.calendar_years.includes(year)
+        ? '<p class="rc-pending-schedule">' + year + ' 年仅标注法定节日，调休安排待收录。</p>' : '';
     return '<div class="rc-browse">' + navigation + '</div>' + daysOfWeek +
-        '<div class="rc-grid rc-' + period + '" role="group" aria-label="' + title + '">' + cells + '</div>' +
+        '<div class="rc-grid rc-' + period + '" role="group" aria-label="' + title + '">' + cells + '</div>' + pendingSchedule +
         '<div class="rc-foot">' + (hasWork ? '<span class="rc-legend">有进展</span>' : '') +
         '<button type="button" class="rc-reset" data-rc-reset' + (inRange(ctx.today) ? '' : ' disabled') + '>' + resetLabels[period] + '</button></div>';
 }

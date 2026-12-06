@@ -95,6 +95,10 @@ a.entry-download{display:inline-flex;align-items:baseline;gap:4px;max-width:100%
 .week-day-label{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 8px;margin:0;line-height:1.45}
 .week-day-weekday{font-size:15px;font-weight:650}
 .week-day-date{color:#62726b;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+.week-schedule{display:inline-flex;align-items:center;gap:4px;color:#91482d;font-size:11px;font-weight:550}
+.week-schedule b{padding:0 3px;border-radius:3px;background:#faeadf;font-size:10px}
+.week-schedule.workday{color:#435d76}
+.week-schedule.workday b{background:#e4edf5}
 .week-day-badge{color:#64736b;font-size:11px;line-height:1.5;white-space:nowrap}
 .week-day-content{
   display:grid;
@@ -118,6 +122,19 @@ a.entry-download{display:inline-flex;align-items:baseline;gap:4px;max-width:100%
 .day-task-parent a:hover,.day-task-parent a:focus-visible{color:var(--accent);text-decoration:underline}
 .day-entry-single{margin:3px 0 0;font-size:13px;line-height:1.55}
 .week-day-empty,.week-day-note{margin:0;color:var(--muted);font-size:12px;line-height:1.55}
+.week-attendance{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 12px}
+.week-mark{
+  color:var(--accent);
+  padding:3px 8px;
+  border:1px solid var(--line);
+  border-radius:5px;
+  background:var(--surface);
+  font:inherit;
+  font-size:12px;
+  cursor:pointer;
+}
+.week-mark:hover,.week-mark:focus-visible{border-color:var(--accent)}
+.week-mark:disabled{opacity:.55;cursor:wait}
 .week-day-note{
   grid-column:1/-1;
   display:flex;
@@ -132,7 +149,7 @@ a.entry-download{display:inline-flex;align-items:baseline;gap:4px;max-width:100%
 .week-day.is-past .week-day-weekday{color:#47574f}
 .week-day.is-future{border-style:dashed;border-color:#ccd8d1;background:#f4f7f5}
 .week-day.is-future .week-day-weekday{color:#52675b}
-.week-day.is-weekend .week-day-weekday{color:#865d37}
+.week-day.is-day-off .week-day-weekday{color:#865d37}
 .week-day.is-rest{background:#f7f5fb;border-color:#dcd6e7}
 .week-day.is-rest .week-day-note{color:#695780}
 .week-day.is-overtime{background:#fffbf3;border-color:#e8d8b8}
@@ -145,6 +162,9 @@ a.entry-download{display:inline-flex;align-items:baseline;gap:4px;max-width:100%
 }
 .week-day.is-today .week-day-weekday{color:#fff}
 .week-day.is-today .week-day-date{color:#e1f1e9}
+.week-day.is-today .week-schedule{color:#fff}
+.week-day.is-today .week-schedule b{color:#633e2e}
+.week-day.is-today .week-schedule.workday b{color:#334e64}
 .week-day.is-today .week-day-badge{
   display:inline-flex;
   align-items:center;

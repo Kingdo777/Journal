@@ -476,17 +476,17 @@ class HttpIntegrationTests(unittest.TestCase):
                          {"id": saved["id"], "updated_at": changed["updated_at"]})
 
     def test_day_marks_persist_by_week_and_can_be_changed_or_cleared(self):
-        self.enterContext(patch.object(server.domain, "_today", return_value=date(2027, 1, 4)))
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2027, 1, 9)))
         weekend = {"day":"2027-01-03", "kind":"rest"}
         self.assertEqual(self.call("day.mark", weekend), weekend)
         weekend["kind"] = "overtime"
         self.assertEqual(self.call("day.mark", weekend), self.call("day.mark", weekend))
-        today = {"day":"2027-01-04", "kind":"rest"}
+        today = {"day":"2027-01-09", "kind":"rest"}
         self.call("day.mark", today)
         server.INITIALIZED.clear()
         self.assertEqual(self.call("state", {"day":"2026-12-31"})["day_marks"], [weekend])
         self.assertEqual(self.call("state", {})["day_marks"], [today])
-        for change in ({"kind":"overtime"}, {"kind":"unknown"}, {"day":"2027-01-05"}):
+        for change in ({"day":"2027-01-04","kind":"overtime"}, {"kind":"unknown"}, {"day":"2027-01-10"}):
             self.assertEqual(http("POST", "/api/day.mark", {**today, **change})[0], 400)
         self.assertEqual(http("POST", "/api/day.mark", {"day":today["day"]})[0], 400)
         self.assertEqual(self.call("state", {})["day_marks"], [today])
@@ -494,6 +494,38 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(self.call("day.mark", cleared), cleared)
         self.assertEqual(self.call("day.mark", cleared), cleared)
         self.assertEqual(self.call("state", {})["day_marks"], [])
+
+    def test_holiday_and_makeup_dates_use_the_same_rules_in_chat_and_calendar(self):
+        self.enterContext(patch.object(server.domain, "_today", return_value=date(2026, 10, 10)))
+        self.add_model()
+        holiday, makeup, ordinary = "2026-10-01", "2026-10-10", "2026-10-09"
+        view = self.call("state", {"day": holiday})
+        self.assertEqual(view["calendar_days"][holiday]["kind"], "holiday")
+        self.assertEqual(view["calendar_days"][makeup]["kind"], "workday")
+        self.assertIn(2026, view["calendar_years"])
+        for workday in (ordinary, makeup):
+            for kind in ("rest", "overtime"):
+                self.assertEqual(http("POST", "/api/day.mark", {"day":workday, "kind":kind})[0], 400)
+        with closing(server.connection()) as db, db:
+            db.execute("INSERT INTO day_marks(day,kind) VALUES(?,?)", (ordinary, "rest"))
+        self.assertFalse(any(m["day"] == ordinary for m in self.call("state", {"day":ordinary})["day_marks"]))
+        self.call("day.mark", {"day":ordinary, "kind":None})
+        def day_status():
+            return self.call("assistant.chat", {"message":'操作 day.list '+json.dumps({"day":holiday})})["reply"]
+        self.assertIn("默认", day_status())
+        with patch.object(server.assistant_service, "_completion", side_effect=AssertionError("expected a local command")):
+            preview = self.call("assistant.chat", {"day":holiday, "message":"把今天标记为加班"})["operation"]
+        self.assertEqual(preview["params"], {"day":holiday, "kind":"overtime"})
+        self.assertIn("默认", day_status())
+        self.call("assistant.execute", {"token": preview["token"]})
+        self.assertIn("手动", day_status())
+        self.call("day.mark", {"day":holiday, "kind":"rest"})
+        task_id = self.call("task.save", {"title":"发布值班"})["id"]
+        self.call("entry.save", {"task_id":task_id, "day":holiday, "title":"核对发布记录"})
+        self.assertIn("加班", day_status())
+        self.assertIn("进展", day_status())
+        self.assertEqual(self.call("state", {"day":holiday})["day_marks"], [])
+        self.assertEqual(http("POST", "/api/day.mark", {"day":holiday, "kind":"rest"})[0], 400)
 
     def test_confirmed_progress_replaces_rest_on_the_actual_work_day(self):
         self.enterContext(patch.object(server.domain, "_today", return_value=date(2027, 1, 4)))
@@ -540,13 +572,17 @@ class HttpIntegrationTests(unittest.TestCase):
         with patch.object(server.assistant_service, "_completion", return_value=json.dumps(answer)) as model:
             reply = self.call("assistant.chat", {"day":sunday, "message":"这周哪天来加班了？"})
         state = json.loads(model.call_args.args[2][-1]["content"])["工作记录上下文"]
-        self.assertEqual(state["当周每日标记"], [{"day":sunday, "kind":"overtime"}])
+        self.assertEqual(state["当周每日标记"], [
+            {"day":"2027-01-01", "kind":"rest", "source":"default"},
+            {"day":"2027-01-02", "kind":"rest", "source":"default"},
+            {"day":sunday, "kind":"overtime", "source":"manual"},
+        ])
         self.assertIn(sunday, reply["reply"])
-        self.assertIn("周末加班", reply["reply"])
+        self.assertIn("加班", reply["reply"])
         self.assertNotIn("operation", reply)
 
         undo = card(None)
-        self.assertIn("撤销周末加班", undo["summary"])
+        self.assertIn("撤销加班", undo["summary"])
         receipt = self.call("assistant.execute", {"token":undo["token"]})
         self.assertEqual(receipt["result"], {"day":sunday, "kind":None})
         self.assertEqual(self.call("assistant.execute", {"token":undo["token"]}), receipt)

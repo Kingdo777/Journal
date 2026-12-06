@@ -2,7 +2,7 @@ import {renderTasks, renderPlan, bindTasks, openPlan, openEntry, taskTimes, week
 import {escapeHTML as esc, linkifyText} from './text-links.js';
 import {renderReport, bindReport} from './reports.js';
 import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant} from './assistant.js';
-import {MIN_DAY, MAX_DAY, clampDay, inRange, monday as week, shiftDay as shift} from './date-range.js';
+import {MIN_DAY, MAX_DAY, calendarDay, clampDay, inRange, monday as week, shiftDay as shift} from './date-range.js';
 
 const paths = {
   folder:'<path d="M3 7V5h7l2 2h9v12H3z"/>',
@@ -77,7 +77,7 @@ async function result(response){
 const pendingViewWrites=new Set();
 async function api(action,payload={}){
   const request=fetch('/api/'+encodeURIComponent(action),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).then(result);
-  if(action!=='task.status' && action!=='entry.save')return request;
+  if(action!=='task.status' && action!=='entry.save' && action!=='day.mark')return request;
   pendingViewWrites.add(request);
   try{return await request;}
   finally{pendingViewWrites.delete(request);}
@@ -240,23 +240,31 @@ function weekDayCard(ctx,overview,day){
   const items=overview.byDay.get(day)||[];
   const mark=overview.marks.get(day);
   const today=day===ctx.today,future=day>ctx.today;
-  const weekday=new Date(day+'T12:00:00').getDay();
-  const weekend=weekday===0||weekday===6;
-  const resting=mark==='rest'&&!items.length;
-  const overtime=weekend&&!future&&(mark==='overtime'||items.length>0);
+  const calendar=calendarDay(day,ctx.state.calendar_days);
+  const eligible=calendar.restDay&&!future;
+  const overtime=eligible&&(mark==='overtime'||items.length>0);
+  const resting=eligible&&!overtime;
   const classes=['week-day',today?'is-today':future?'is-future':'is-past'];
-  if(weekend)classes.push('is-weekend');
+  if(calendar.restDay)classes.push('is-day-off');
   if(resting)classes.push('is-rest');
   if(overtime)classes.push('is-overtime');
 
   const groups=dayProgressTree(ctx,overview,day,items);
-  const note=resting?icon('moon')+'休息日 · 好好充电':overtime?icon('coffee')+'周末加班，辛苦啦！':'';
+  const holiday=calendar.kind==='holiday';
+  const makeup=calendar.kind==='workday';
+  const schedule=holiday||makeup?'<span class="week-schedule '+calendar.kind+'"><b>'+
+    (holiday?'休':'班')+'</b>'+esc(calendar.name)+(makeup?'补班':'')+'</span>':'';
+  const note=resting?icon('moon')+'休息日 · 好好充电':overtime?icon('coffee')+
+    (holiday?'假日加班，辛苦啦！':'周末加班，辛苦啦！'):'';
+  const toggle=ctx.page==='home'&&eligible&&!items.length?'<button type="button" class="week-mark" data-day-mark="'+
+    (resting?'overtime':'rest')+'">'+(resting?'标记加班':'改为休息')+'</button>':'';
+  const attendance=note?'<div class="week-attendance"><p class="week-day-note">'+note+'</p>'+toggle+'</div>':'';
   const emptyText=!items.length&&!future&&!note?'<p class="week-day-empty">暂无进展</p>':'';
   return '<article class="'+classes.join(' ')+'" data-day="'+day+'" aria-labelledby="weekday-'+day+'">'+
     '<header class="week-day-head"><h3 class="week-day-label" id="weekday-'+day+'"><span class="week-day-weekday">'+
-    shortWeekday(day)+'</span><time class="week-day-date" datetime="'+day+'"'+(today?' aria-current="date"':'')+'>'+dayLabel(day)+'</time></h3>'+
+    shortWeekday(day)+'</span><time class="week-day-date" datetime="'+day+'"'+(today?' aria-current="date"':'')+'>'+dayLabel(day)+'</time>'+schedule+'</h3>'+
     '<span class="week-day-badge">'+(today?'今天':future?'未到':'已过')+'</span></header>'+
-    '<div class="week-day-content">'+(note?'<p class="week-day-note">'+note+'</p>':'')+groups+emptyText+'</div></article>';
+    '<div class="week-day-content">'+attendance+groups+emptyText+'</div></article>';
 }
 function weekOverview(ctx,overview,allowAddTask=false){
   const {monday,weekly,byPlan,planNumbers}=overview;
@@ -297,6 +305,24 @@ function home(ctx,overview){
 }
 function bindHome(ctx,overview){
   view.querySelector('#home-add-task').onclick=()=>openPlan(ctx);
+  const days=view.querySelector('.week-days');
+  days.onclick=async event=>{
+    const button=event.target.closest('[data-day-mark]');
+    if(!button||button.disabled||!ctx.isCurrent())return;
+    const card=button.closest('.week-day'), day=card.dataset.day;
+    button.disabled=true;
+    try{
+      const saved=await api('day.mark',{day,kind:button.dataset.dayMark});
+      if(!ctx.isCurrent())return;
+      overview.marks.set(day,saved.kind);
+      card.outerHTML=weekDayCard(ctx,overview,day);
+      if(event.detail===0)days.querySelector('[data-day="'+day+'"] [data-day-mark]')?.focus({preventScroll:true});
+    }catch(error){
+      if(!ctx.isCurrent())return;
+      button.disabled=false;
+      toast(error.message||'标记未保存，请重试');
+    }
+  };
   view.querySelectorAll('[data-week]').forEach(button=>button.onclick=()=>{
     const delta=Number(button.dataset.week);
     go('home',delta?{day:clampDay(shift(overview.monday,delta*7))}:{});

@@ -66,7 +66,7 @@ LABELS = {
 STATUS = {"active": "进行中", "paused": "挂起", "dropped": "放弃", "done": "完成"}
 KIND = {"short": "短期", "long": "长期", "ongoing": "常设", "recurring": "周期"}
 PERIOD = {"day": "日报", "week": "周报", "month": "月报", "year": "年报"}
-DAY_MARKS = {"rest": "休息（无进展）", "overtime": "周末加班"}
+DAY_MARKS = {"rest": "休息", "overtime": "加班"}
 TABLES = {"task": "tasks", "plan": "plans", "entry": "entries", "collector": "codex_candidates", "model": "llm_profiles"}
 
 # Confirmation requests reach the single journal HTTP service. Hold only a
@@ -307,10 +307,12 @@ def _read(db, action, p):
         if "day" in p and "week" in p:
             raise ValueError("请指定工作日或查询周")
         day = domain.work_date(p.get("day", p.get("week", domain._today().isoformat())), week_key="week" in p)
-        marks = domain.week_marks(db, day)
+        marks = domain.week_marks(db, day, effective=True)
         if "day" in p:
             marks = [mark for mark in marks if mark["day"] == p["day"]]
-        return {"reply": "\n".join(f"{m['day']} · {DAY_MARKS[m['kind']]}" for m in marks) or "这段时间还没有休息或加班标记。"}
+        reasons = {"default":"默认，无进展", "progress":"当天有进展", "manual":"手动标记"}
+        return {"reply": "\n".join(f"{m['day']} · {DAY_MARKS[m['kind']]}（{reasons[m['source']]}）" for m in marks)
+                or "这段时间没有可标记休息或加班的日期。"}
     if action in ("task.list", "plan.list", "entry.list"):
         return _journal_list(db, action, p)
     if action.startswith("report."):

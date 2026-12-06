@@ -21,8 +21,8 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | HTTP 动作 | 请求字段 | 返回与约束 |
 | --- | --- | --- |
 | `GET /api/health` | 无 | `app, today, version` |
-| `state` | 可选 `day, include_plan_calendar` | `today, tasks, plans, entries, events, plan_events, day_marks, settings, collector`。`day_marks` 按日期列出选定周已设置的 `{day,kind}`。`include_plan_calendar:true` 额外返回 `projected_plan_weeks`，以任务 ID 为键列出当前及未来自动排期的周一日期，供任务库与已保存的计划合并筛选。每个任务在同一周对应一条计划。计划行的标题、状态和截止日期取自任务，进展的 `plan_id` 指向相应任务的周计划记录。 |
-| `day.mark` | `day, kind` | 返回 `{day,kind}`。`rest` 表示当天休息且无已确认进展，`overtime` 表示周六或周日加班，`null` 撤销当天的标记。可标记今天及过去的日期。后续补录或移动进展到休息日时，系统会同时清除该日的休息标记。 |
+| `state` | 可选 `day, include_plan_calendar` | `today, tasks, plans, entries, events, plan_events, day_marks, calendar_days, calendar_years, settings, collector`。`day_marks` 列出选定周适用的手动标记 `{day,kind}`。`calendar_days` 按 ISO 日期提供节假日和调休的信息 `{kind,name}`，其中 `holiday` 为放假，`workday` 为补班。`calendar_years` 列出已收录官方年度调休安排的年份。`include_plan_calendar:true` 额外返回 `projected_plan_weeks`，以任务 ID 为键列出当前及未来自动排期的周一日期，供任务库与已保存的计划合并筛选。每个任务在同一周对应一条计划。计划行的标题、状态和截止日期取自任务，进展的 `plan_id` 指向相应任务的周计划记录。 |
+| `day.mark` | `day, kind` | 返回 `{day,kind}`。`rest` 表示当天休息且无已确认进展，`overtime` 表示休息日加班，`null` 撤销当天的标记。只有今天及过去的周末或节假日放假日可以设置，调休上班的周末视为工作日。没有手动标记时，根据当天是否有进展显示加班或休息。后续补录或移动进展到休息日时，系统会同时清除该日的休息标记。 |
 | `task.save` | 新建至少 `title`。编辑提供 `id`。可用 `detail, attachments, kind, parent_id, status, due, auto_plan, anchor, repeat_days, expected_updated_at`。 | `id, updated_at`。用 `parent_id:null` 设为独立任务。周期自动排期需要起始日和正整数天数。 |
 | `task.status` | `id, status`，可传 `expected_updated_at, calendar_day` | 返回 `id, updated_at`。提供正在查看的日期 `calendar_day` 时，额外返回这项任务已保存的周计划及查看周的预排计划（`plans`），还有当前和未来自动排期的周一日期列表（`projected_plan_weeks`）。 |
 | `task.pin` | `id, pinned`，可传 `expected_updated_at` | 只有 `parent_id` 为空的一级任务可以置顶。返回 `id, pinned, updated_at`。`pinned` 是布尔值，在 `state.tasks` 中可读取，默认为 `false`。用 `task.save` 将已置顶的任务移到其他任务下时，会自动取消置顶。 |

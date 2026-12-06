@@ -24,3 +24,11 @@ export function monday(day) {
   const weekday = new Date(day + 'T00:00:00Z').getUTCDay();
   return shiftDay(day, -((weekday + 6) % 7));
 }
+
+export function calendarDay(day, calendarDays) {
+  const special = calendarDays?.[day];
+  if (special) return {...special, restDay: special.kind === 'holiday'};
+  const weekday = new Date(day + 'T00:00:00Z').getUTCDay();
+  const restDay = weekday === 0 || weekday === 6;
+  return {restDay, kind: restDay ? 'weekend' : 'weekday', name: ''};
+}

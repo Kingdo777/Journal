@@ -28,6 +28,7 @@ if (__name__ == "__main__" and os.name == "nt" and not os.environ.get("WORKJOURN
 import assistant_service
 import collector
 import domain
+import journal_calendar
 import reports
 
 
@@ -90,7 +91,8 @@ def state(db, day, include_plan_calendar=False):
         result = domain.state(db, day)
         if include_plan_calendar:
             result["projected_plan_weeks"] = domain.projected_plan_weeks(db)
-    result.update(today=domain._today().isoformat(),
+    result.update(today=domain._today().isoformat(), calendar_days=journal_calendar.SPECIAL_DAYS,
+                  calendar_years=sorted(journal_calendar.ANNOUNCED_YEARS),
                   settings=assistant_service.settings(db), collector=collector.settings(db))
     return result
 

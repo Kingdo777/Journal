@@ -183,6 +183,11 @@ def add_to_week(message, ctx):
 
 def local_intent(message, ctx):
     """Recognize only deterministic shortcuts; defer other natural requests to the model."""
+    attendance = re.fullmatch(
+        r"(?:请帮我|帮我|请)?(?:把|将|我)?(?:今天|今日|昨天|昨日|前天|(?:上|本|这)周[一二三四五六日天]|\d{4}-\d{2}-\d{2})"
+        r"(?:我)?(?:标记为|标为|算作)?(?:来)?(休息|加班)(?:了)?[。！!]?", message)
+    if attendance:
+        return operation("day.mark", day=ctx["day"], kind="rest" if attendance[1] == "休息" else "overtime")
     membership = add_to_week(message, ctx)
     if membership:
         return membership
