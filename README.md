@@ -63,7 +63,7 @@ py -3 build_windows.py release/WorkJournal-Windows-x64-lite.zip --system-webview
 
 旧离线版沿用原安装目录内的固定版 WebView2。使用前请阅读并同意随包的许可条款。该引擎默认开启 Microsoft Defender SmartScreen，会按微软说明收集用户信息并发送给微软。[WebView2 固定版许可条款](desktop/WebView2-Runtime-Terms.html) · [微软隐私声明](https://aka.ms/privacy) · [Edge 隐私白皮书](https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper#smartscreen)
 
-每次推送到 `main` 后，GitHub Actions 会在 Windows 上测试并构建发行包。每个通过测试的版本都会在 Release 中发布变更说明、轻量版和 `WorkJournal-app-update.zip`。轻量版和已安装的旧离线版共用这个更新包。客户端核对 GitHub 发布的 SHA-256 后，将桌面程序、服务端和网页资源安装到 `.journal-updates`，复用现有的 Python 和 WebView2。[所有版本](https://github.com/Kingdo777/Journal/releases)
+每次推送到 `main` 后，GitHub Actions 会在 Windows 上测试并构建发行包。每个通过测试的版本都会在 Release 中发布变更说明、轻量版和 `WorkJournal-app-update.zip`。发布成功后自动保留最近两个正式版和上述一次性补丁版。轻量版和已安装的旧离线版共用应用更新包。客户端核对 GitHub 发布的 SHA-256 后，将桌面程序、服务端和网页资源安装到 `.journal-updates`，复用现有的 Python 和 WebView2。[发布列表](https://github.com/Kingdo777/Journal/releases)
 
 ## 办公机器人
 

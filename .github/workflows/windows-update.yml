@@ -4,12 +4,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      cleanup_only:
+        description: 仅清理旧发布版
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.cleanup_only
     runs-on: windows-latest
     permissions:
       contents: read
@@ -162,3 +167,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
         run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+
+  cleanup:
+    needs: publish
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.cleanup_only))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-update-publication
+      queue: max
+    steps:
+      - name: Keep the two newest Windows releases and the updater bootstrap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          latest=$(gh api "$repo/releases/latest" --jq .tag_name)
+          candidates=$(gh api --paginate --slurp "$repo/releases?per_page=100" |
+            jq -r --arg latest "$latest" --arg bootstrap "journal-v47033549175" '
+              [.[][] | select(.draft == false and .prerelease == false and .tag_name != $bootstrap)
+                     | select(.tag_name | test("^journal-v[1-9][0-9]*$"))]
+              | sort_by((.tag_name | length), .tag_name) | reverse | .[2:][]
+              | select(.tag_name != $latest) | [.id, .tag_name] | @tsv')
+          while IFS=$'\t' read -r id tag; do
+            [[ -n "$id" ]] || continue
+            gh api --method DELETE "$repo/releases/$id"
+            echo "Removed release $tag"
+          done <<< "$candidates"
