@@ -12,7 +12,6 @@
 .wa-updates p{margin:0;color:var(--wa-sub);font-size:13px;line-height:1.5}
 .wa-update-actions{display:flex;align-items:center;gap:12px}
 .wa-updates [hidden]{display:none}
-.wa-proxy-form:not([hidden]){display:grid;gap:12px;max-width:32rem;margin-top:12px;padding:16px;border:1px solid var(--wa-line);border-radius:8px;background:white}
 .wa-model-layout{display:grid;grid-template-columns:minmax(155px,.36fr) minmax(340px,1.55fr);gap:20px;align-items:start}
 .wa-model-rail{display:flex;flex-direction:column;gap:3px;position:sticky;top:14px;min-width:0}
 .wa-kicker{margin:3px 10px 8px;font-size:11px;color:var(--wa-dim);font-weight:600;letter-spacing:.07em}

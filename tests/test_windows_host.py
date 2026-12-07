@@ -1,5 +1,4 @@
 """Exercise the portable Windows launchers with real processes and a temporary journal."""
-import base64
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -229,20 +228,9 @@ class WindowsHostTests(unittest.TestCase):
             if time.monotonic() >= deadline:
                 self.fail("automatic update did not finish")
             time.sleep(.05)
-        def command(line):
-            return self.desktop_command(desktop, line)
-
-        self.assertEqual(command("GETPROXY"), "PROXY ")
-        endpoint = "http://127.0.0.1:7890"
-        self.assertEqual(command("SETPROXY " + base64.b64encode(endpoint.encode()).decode()), "PROXY " + endpoint)
-        self.assertEqual(command("GETPROXY"), "PROXY " + endpoint)
-        self.assertTrue(command("SETPROXY invalid-data").startswith("ERROR "))
-        self.assertEqual(command("GETPROXY"), "PROXY " + endpoint)
-        self.assertEqual(command("CHECK"), "UPDATE 桌面应用已是最新版本。")
-        (self.app / ".journal-updates/proxy.json").write_text("{")
-        self.assertTrue(command("GETPROXY").startswith("ERROR "))
-        self.assertEqual(command("SETPROXY "), "PROXY ")
-        self.assertEqual(command("GETPROXY"), "PROXY ")
+        for command in ("GETPROXY", "SETPROXY "):
+            self.assertTrue(self.desktop_command(desktop, command).startswith("ERROR "))
+        self.assertEqual(self.desktop_command(desktop, "CHECK"), "UPDATE 桌面应用已是最新版本。")
         desktop.stdin.close()
         self.assertEqual(desktop.wait(timeout=10), 0)
         self.assertIsNone(website.poll())

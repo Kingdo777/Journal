@@ -138,8 +138,9 @@ class AppUpdates(unittest.TestCase):
             with self.assertRaises(updates.UpdateError):
                 handler.redirect_request(req, None, 302, "", {}, url)
 
-    def test_metadata_and_redirected_download_share_the_selected_update_proxy(self):
-        proxy = "http://proxy.example.test"
+    def test_metadata_and_redirected_download_ignore_legacy_update_proxy(self):
+        self.state.mkdir()
+        (self.state / "proxy.json").write_text('{"url":"http://retired.example.test:7890"}', encoding="utf-8")
         token = "placeholder"
         tunnels = []
         def respond(handler, req):
@@ -162,19 +163,19 @@ class AppUpdates(unittest.TestCase):
             response.msg = "Found" if code == 302 else "OK"
             return response
 
-        with patch.object(updates, "get_update_proxy", return_value=proxy) as get_proxy, \
+        with patch("urllib.request.getproxies", return_value={}), \
              patch.object(updates, "github_token", return_value=token), \
-             patch("urllib.request.proxy_bypass", return_value=True), \
              patch.object(HTTPSHandler, "https_open", respond):
             self.assertEqual(self.check()["status"], "ready")
-        get_proxy.assert_called_once_with(self.root)
         self.assertEqual(tunnels, [
-            ("proxy.example.test:80", "api.github.com", "Bearer placeholder"),
-            ("proxy.example.test:80", "api.github.com", "Bearer placeholder"),
-            ("proxy.example.test:80", "release-assets.githubusercontent.com", None),
+            ("api.github.com", None, "Bearer placeholder"),
+            ("api.github.com", None, "Bearer placeholder"),
+            ("release-assets.githubusercontent.com", None, None),
         ])
 
-    def test_unconfigured_update_uses_system_proxy(self):
+    def test_malformed_legacy_proxy_file_does_not_block_the_system_proxy(self):
+        self.state.mkdir()
+        (self.state / "proxy.json").write_text("{", encoding="utf-8")
         system_proxies = {"https": "http://proxy.example.test:3128"}
         with patch("urllib.request.getproxies", return_value=system_proxies), github(2, self.payload) as api:
             self.assertEqual(self.check()["status"], "ready")

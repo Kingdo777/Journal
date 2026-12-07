@@ -104,37 +104,14 @@ class HttpIntegrationTests(unittest.TestCase):
                          {"enabled":True, "can_check":True, "running":1, "pending":2, "status":"ready"})
         self.assertFalse((root/"personal.sqlite3").exists())
 
-    def test_update_proxy_is_local_persistent_and_can_be_cleared_or_repaired(self):
+    def test_removed_update_proxy_endpoint_cannot_read_or_save_settings(self):
         root = Path(self.temp.name)
-        api = "/api/update-proxy"
-        origin = "http://127.0.0.1:3002"
-        self.enterContext(patch.object(server, "connection", side_effect=AssertionError("proxy opened database")))
-        with patch.object(server, "update_install_root", return_value=None):
-            self.assertEqual(http("GET", api)[0], 409)
-            self.assertEqual(http("POST", api, {"url":""}, origin=origin)[0], 409)
         self.enterContext(patch.object(server, "update_install_root", return_value=root))
-        self.assertEqual(http("GET", api), (200, {"url":""}))
-        self.assertFalse((root / ".journal-updates").exists())
-        for options in ({"peer":"192.168.1.27"}, {"host":"journal.test:3002"}, {"origin":"https://other.invalid"}):
-            self.assertEqual(http("GET", api, **options)[0], 403)
-            self.assertEqual(http("POST", api, {"url":""}, **{"origin":origin, **options})[0], 403)
-        self.assertEqual(http("POST", api, {"url":""})[0], 403)
-        self.assertEqual(http("POST", api, {"url":""}, "text/plain", origin=origin)[0], 415)
-        saved = {"url":"http://127.0.0.1:7890"}
-        self.assertEqual(http("POST", api, {"url":"127.0.0.1:7890"}, origin=origin), (200, saved))
-        for value in (None, "http://user:secret@proxy", "https://proxy", "socks5://proxy",
-                      "proxy:99999", "proxy/path", "proxy?secret", "proxy\n.invalid"):
-            code, body = http("POST", api, {"url":value}, origin=origin)
-            self.assertEqual(code, 400)
-            self.assertNotIn("secret", body["error"])
-        self.assertEqual(http("POST", api, {}, origin=origin)[0], 400)
-        self.assertEqual(http("GET", api), (200, saved))
-        self.assertEqual(http("POST", api, {"url":"HTTP://[::1]:8080/"}, origin=origin),
-                         (200, {"url":"http://[::1]:8080"}))
-        (root / ".journal-updates/proxy.json").write_text("broken")
-        self.assertEqual(http("GET", api)[0], 400)
-        self.assertEqual(http("POST", api, {"url":""}, origin=origin), (200, {"url":""}))
-        self.assertEqual(http("GET", api), (200, {"url":""}))
+        endpoint = "/api/update-proxy"
+        self.assertEqual(http("GET", endpoint)[0], 404)
+        code, _ = http("POST", endpoint, {"url":"http://localhost:7890"}, origin="http://127.0.0.1:3002")
+        self.assertIn(code, (400, 404))
+        self.assertFalse((root / ".journal-updates/proxy.json").exists())
 
     def test_task_library_plan_calendar_matches_future_week_previews(self):
         self.enterContext(patch.object(server.domain, "_today", return_value=date(2036, 12, 1)))

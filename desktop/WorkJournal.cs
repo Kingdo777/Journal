@@ -23,7 +23,7 @@ internal sealed class WorkJournal : Form
     private bool closing;
     private bool reportingError;
     private bool checkingRestart;
-    private bool usingUpdateControls;
+    private bool checkingForUpdates;
     private Timer restartTimer;
     private WebView2 browser;
 
@@ -185,7 +185,7 @@ internal sealed class WorkJournal : Form
             status.Text = "正在打开工作手记…";
             browser = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(browser);
-            if (external) AddDesktopUpdateControls();
+            if (external) AddDesktopUpdateButton();
             status.BringToFront();
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                           "WorkJournal", "WebView2");
@@ -206,7 +206,7 @@ internal sealed class WorkJournal : Form
                 if (closing) return;
                 restartTimer = new Timer { Interval = 5000 };
                 restartTimer.Tick += async (sender, ev) => {
-                    if (!usingUpdateControls) await CheckForRestart(false);
+                    if (!checkingForUpdates) await CheckForRestart(false);
                 };
                 restartTimer.Start();
             }
@@ -277,7 +277,7 @@ internal sealed class WorkJournal : Form
             string build = await UpdateCommand("STATUS", "PENDING ");
             if (build == "0" || !CanCheckWindow()) return false;
             string safe = await ReadRestartSafety();
-            if (!CanCheckWindow() || (!manual && usingUpdateControls)) return false;
+            if (!CanCheckWindow() || (!manual && checkingForUpdates)) return false;
             bool approved = false;
             if (safe != "true")
             {
@@ -292,7 +292,7 @@ internal sealed class WorkJournal : Form
             browser.Enabled = false;
             locked = true;
             if (!approved && await ReadRestartSafety() != "true") return true;
-            if (!CanCheckWindow() || (!manual && usingUpdateControls)) return true;
+            if (!CanCheckWindow() || (!manual && checkingForUpdates)) return true;
             await UpdateCommand("RESTART", "RESTARTING ");
             if (!closing) Close();
             return true;
@@ -310,58 +310,16 @@ internal sealed class WorkJournal : Form
         }
     }
 
-    private async Task EditUpdateProxy()
-    {
-        string address = "";
-        try { address = await UpdateCommand("GETPROXY", "PROXY "); }
-        catch (InvalidOperationException error)
-        {
-            if (!closing) MessageBox.Show(this, error.Message, "更新代理设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        if (closing) return;
-        using (var dialog = new Form {
-            Text = "更新代理设置", StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
-            FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
-            AutoScaleMode = AutoScaleMode.Dpi, ClientSize = new Size(424, 122)
-        })
-        {
-            var label = new Label { Text = "HTTP 代理地址（留空使用系统代理）", AutoSize = true, Location = new Point(12, 12) };
-            var field = new TextBox { Text = address, Location = new Point(12, 36), Width = 400, MaxLength = 512 };
-            var save = new Button { Text = "保存", DialogResult = DialogResult.OK, Location = new Point(254, 82) };
-            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Location = new Point(337, 82) };
-            dialog.Controls.AddRange(new Control[] { label, field, save, cancel });
-            dialog.AcceptButton = save;
-            dialog.CancelButton = cancel;
-            dialog.ActiveControl = field;
-            while (!closing && dialog.ShowDialog(this) == DialogResult.OK)
-            {
-                string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(field.Text));
-                try
-                {
-                    await UpdateCommand("SETPROXY " + encoded, "PROXY ");
-                    return;
-                }
-                catch (InvalidOperationException error)
-                {
-                    if (!closing) MessageBox.Show(this, error.Message, dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-            }
-        }
-    }
-
-    private void AddDesktopUpdateControls()
+    private void AddDesktopUpdateButton()
     {
         var strip = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, TabStop = true };
         var button = new ToolStripButton("检查桌面更新") { Alignment = ToolStripItemAlignment.Right };
-        var proxy = new ToolStripButton("更新代理设置") { Alignment = ToolStripItemAlignment.Right };
-        EventHandler dispatch = async (sender, ev) => {
-            // Both controls share the helper's request/reply pipe.
+        button.Click += async (sender, ev) => {
             if (checkingRestart) return;
-            usingUpdateControls = true;
+            checkingForUpdates = true;
             strip.Enabled = false;
             try
             {
-                if (sender == proxy) { await EditUpdateProxy(); return; }
                 button.Text = "正在检查桌面更新…";
                 string message = await UpdateCommand("CHECK", "UPDATE ");
                 if (!closing && await CheckForRestart(true)) return;
@@ -375,14 +333,11 @@ internal sealed class WorkJournal : Form
             }
             finally
             {
-                usingUpdateControls = false;
+                checkingForUpdates = false;
                 if (!closing) { strip.Enabled = true; button.Text = "检查桌面更新"; }
             }
         };
-        button.Click += dispatch;
-        proxy.Click += dispatch;
         strip.Items.Add(button);
-        strip.Items.Add(proxy);
         Controls.Add(strip);
         strip.SendToBack();
     }

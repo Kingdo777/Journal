@@ -179,37 +179,21 @@ class Request(BaseHTTPRequestHandler):
             if action == "status":
                 return self.respond(200, {"enabled": False, "can_check": False})
             return self.respond(409, {"error": "此启动方式不支持 Windows 应用更新"})
-        from journal_update import check_for_update, get_update_proxy, get_update_status, set_update_proxy
+        from journal_update import check_for_update, get_update_status
         port = self.server.server_port
         local = (ip_address(self.client_address[0]).is_loopback and
                  self.headers["Host"].lower() in {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"})
         if action == "status":
             return self.respond(200, {**get_update_status(root, ROOT), "can_check": local})
 
-        origins = self.headers.get_all("Origin", [])
-        if not local or ((self.command == "POST" or origins) and origins != ["http://" + self.headers["Host"]]):
-            return self.respond(403, {"error": "请从本机工作手记访问更新设置"})
-        if self.command == "POST":
-            if self.headers.get_content_type() != "application/json":
-                return self.respond(415, {"error": "请求格式应为 JSON"})
-            data = json.loads(self.get_body(4096))
-        if action == "check":
-            if data != {}:
-                raise ValueError("检查更新无需参数")
-            result = check_for_update(root)
-            return self.respond(200, {**get_update_status(root, ROOT, last_check=result), "can_check": local})
-        try:
-            if self.command == "POST":
-                if not isinstance(data, dict) or set(data) != {"url"}:
-                    raise ValueError("请提供更新代理地址，留空使用系统代理。")
-                url = set_update_proxy(root, data["url"])
-            else:
-                url = get_update_proxy(root)
-        except ValueError as error:
-            return self.respond(400, {"error": str(error)})
-        except OSError:
-            return self.respond(500, {"error": "无法读写更新代理设置，请检查安装目录权限。"})
-        self.respond(200, {"url": url})
+        if not local or self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]:
+            return self.respond(403, {"error": "请从本机工作手记检查更新"})
+        if self.headers.get_content_type() != "application/json":
+            return self.respond(415, {"error": "请求格式应为 JSON"})
+        if json.loads(self.get_body(4096)) != {}:
+            raise ValueError("检查更新无需参数")
+        result = check_for_update(root)
+        return self.respond(200, {**get_update_status(root, ROOT, last_check=result), "can_check": local})
 
     def do_GET(self):
         if not self.valid_host():
@@ -220,8 +204,6 @@ class Request(BaseHTTPRequestHandler):
             return self.respond(200, {"app": "work-journal", "today": domain._today().isoformat(), "version": "1.0"})
         if path == "/api/update-status":
             return self.app_updates("status")
-        if path == "/api/update-proxy":
-            return self.app_updates("proxy")
         if path.startswith("/files/"):
             if parse_qs(parts.query).get("space", ["personal"])[0] != "personal":
                 return self.respond(404, {"error": "附件不存在"})
@@ -253,8 +235,6 @@ class Request(BaseHTTPRequestHandler):
                 return self.respond(409, {"error": "请刷新工作手记后重试"})
             if parts.path == "/api/update-check":
                 return self.app_updates("check")
-            if parts.path == "/api/update-proxy":
-                return self.app_updates("proxy")
             with closing(connection()) as db:
                 if parts.path == "/api/upload":
                     name = parse_qs(parts.query).get("name", [""])[0].replace("\\", "/").split("/")[-1]
