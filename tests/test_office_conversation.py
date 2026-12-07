@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import assistant_service
 import domain
 import office_conversation
+import reports
 
 
 class OfficeConversationTests(unittest.TestCase):
@@ -24,6 +25,7 @@ class OfficeConversationTests(unittest.TestCase):
         self.db.execute("CREATE TABLE files(id TEXT PRIMARY KEY,name TEXT,mime TEXT,body BLOB)")
         with self.db:
             domain.init(self.db)
+            reports.init(self.db)
             assistant_service.init(self.db)
             office_conversation.init(self.db)
 
@@ -39,7 +41,8 @@ class OfficeConversationTests(unittest.TestCase):
         proposal = '操作 task.save {"title":"复核合同"}'
         card = self.send(2, proposal)
         token, = self.db.execute("SELECT token FROM assistant_operations").fetchone()
-        self.assertIn("复核合同", card)
+        self.assertTrue(card.startswith("**新建任务**\n\n- **标题**：复核合同"))
+        self.assertTrue(card.endswith("回复 **确认** 执行，或回复 **取消**。"))
         self.assertNotIn(token, card)
         self.assertEqual(self.send(2, proposal), card)
         self.assertIn("没有待确认", self.send(3, "确认", session="bob"))
@@ -85,6 +88,9 @@ class OfficeConversationTests(unittest.TestCase):
             preview = self.send(1, "记两条进展")
         self.assertIn("完成联调", preview)
         self.assertIn("编写文档", preview)
+        self.assertIn("**1. 新建进展**", preview)
+        self.assertIn("**2. 新建进展**", preview)
+        self.assertIn("保存以上 2 条进展", preview)
         self.assertNotIn(plan, preview)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 0)
         saved = self.send(2, "确认全部")
@@ -101,9 +107,23 @@ class OfficeConversationTests(unittest.TestCase):
         self.assertIn("1. 合同", listing)
         self.assertIn("2. 合同", listing)
         self.assertIn("1 到 2", self.send(2, "9"))
-        self.assertIn("回复「确认」", self.send(3, "2"))
+        self.assertIn("回复 **确认**", self.send(3, "2"))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 0)
         self.assertIn("合同复核", self.send(4, "确认"))
+
+    def test_multiline_field_remains_one_bullet_and_report_markdown_passes_through(self):
+        self.configure_model()
+        params = {"title": "审阅 **草案**", "detail": "校对正文。\n标题：附录"}
+        preview = self.send(1, "操作 task.save " + json.dumps(params))
+        self.assertIn("- **任务详情**：校对正文。  \n  标题：附录", preview)
+        self.assertNotIn("审阅 **草案**", preview)
+        self.assertIn("审阅", preview)
+        query = self.send(2, '操作 report.get {"period":"week","day":"2026-12-07"}')
+        report = assistant_service.dispatch(self.db, "assistant.chat", {
+            "message": '操作 report.get {"period":"week","day":"2026-12-07"}'})["reply"]
+        self.assertEqual(query, report)
+        archive = self.send(3, '操作 report.archive {"period":"week","day":"2026-12-07"}')
+        self.assertIn("\n\n" + report + "\n\n", archive)
 
     def test_stale_second_draft_rolls_back_the_first(self):
         self.configure_model()

@@ -66,7 +66,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 
 尚无模型连接时，每条 `assistant.chat` 消息都会收到 HTTP 200，`reply` 为「模型不可用，请先添加模型。」，`navigation` 为 `{"page":"settings","focus":"models"}`，`drafts` 为空列表。
 
-助手动作由服务器解释。下表中的 `task.list` 等查询动作通过 `assistant.chat` 使用。列表的 `reply` 按任务名、日期等可读信息展示。随回复返回的 `references` 按展示顺序标记对应的记录，供后续对话定位「第二项」等指代；客户端可以在对应的助手历史消息里回传这些引用。HTTP 客户端若要读取完整任务或进展数据，可直接请求 `/api/state`。
+助手动作由服务器解释。下表中的 `task.list` 等查询动作通过 `assistant.chat` 使用。`reply` 是可直接渲染的 Markdown 正文。周计划用嵌套列表展示父子任务，跨日进展按日期分组。随回复返回的 `references` 按展示顺序标记对应记录，供后续对话定位「第二项」等指代。客户端可以在对应的助手历史消息里回传这些引用。操作卡的 `operation.summary_markdown` 用于 Markdown 展示，`operation.summary` 提供纯文本摘要。HTTP 客户端若要读取完整任务或进展数据，可直接请求 `/api/state`。
 
 例如，在助手中输入 `操作 task.list {"status":"active","query":"验收"}` 可按名称查进行中的验收任务。下面的请求只生成新建任务预览。
 

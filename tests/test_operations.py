@@ -238,9 +238,9 @@ class OperationTests(unittest.TestCase):
         domain.command(self.db, "task.status", {"id":build, "status":"done"})
         result = ops.prepare(self.db, "plan.list", {"week":"2026-12-02"})
         self.assertEqual(result["reply"].splitlines(), [
-            "这周（11月30日到12月6日）安排了 4 项任务。", "",
-            "「发布工作手记」下的任务", "   1. 联调（进行中，12月4日截止）",
-            "   2. 打包（完成）", "      3. 核对运行时（进行中）", "4. 整理评审材料（进行中）",
+            "**本周计划（11月30日到12月6日）**，共 4 项。", "",
+            "- **发布工作手记**", "  - 联调（进行中，12月4日截止）",
+            "  - **打包**（完成）", "    - 核对运行时（进行中）", "- 整理评审材料（进行中）",
         ])
         order = [check, build, runtime, independent]
         self.assertEqual([r["task_id"] for r in result["references"]], order)
@@ -249,6 +249,25 @@ class OperationTests(unittest.TestCase):
         self.assertIn("上周", empty["reply"])
         self.assertIn("还没有安排任务", empty["reply"])
         self.assertEqual(empty["references"], [])
+
+    def test_progress_markdown_keeps_record_text_and_links_inside_each_item(self):
+        row = {"day": self.day, "id": "entry", "plan_id": "plan", "is_key": True,
+               "title": "复核 **指标**", "detail": "详情见 https://example.com/test_v1?q=a&v=2。\n# 模拟标题",
+               "attachments": [{"name": "[记录].txt"}]}
+        result = ops.progress_result([row], {"plan": "接入"}, {"plan": "task"}, span=self.day)
+        self.assertEqual(result["reply"].splitlines()[2:], [
+            r"- **关键进展** · 复核 \*\*指标\*\*（接入）" + "  ",
+            "  详情见 <https://example.com/test_v1?q=a&v=2>。" + "  ",
+            r"  \# 模拟标题" + "  ", r"  附件：\[记录\].txt",
+        ])
+        self.assertEqual(result["references"][0]["title"], row["title"])
+
+    def test_markdown_links_preserve_literal_titles_and_surrounding_punctuation(self):
+        url = "https://example.com/doc_v1(test)"
+        for left, right in [("「", "」。"), ("『", "』"), ("（", "）"), ("(", ")"), ("", "（任务）")]:
+            with self.subTest(left=left, right=right):
+                self.assertEqual(ops.markdown_text(left + url + right), left + f"<{url}>" + right)
+        self.assertEqual(ops.markdown_text(f"[文档]({url}/)"), rf"\[文档\](<{url}/>)")
 
     def test_parent_child_and_week_share_one_confirmation(self):
         card = self.proposal("plan.save", new_parent={"title":"系统解耦"}, new_task={"title":"模块迁移"},

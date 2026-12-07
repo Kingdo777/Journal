@@ -161,6 +161,22 @@ class OfficeIntegrationTests(unittest.TestCase):
         self.drain()
         self.assertEqual(self.gateway.received[-1][1]["x-app-token"], "new-app-token")
 
+    def test_weekly_plan_markdown_reaches_the_office_chat_unchanged(self):
+        callback = self.settings("save", self.credentials)["callback_path"]
+        code, _ = self.post("/api/model.save", {"model": "test", "base_url": "http://127.0.0.1/v1"}, admin=True)
+        self.assertEqual(code, 200)
+        _, parent = self.post("/api/task.save", {"title": "开发工作日报系统"}, admin=True)
+        _, child = self.post("/api/task.save", {"title": "进展时间线", "parent_id": parent["id"]}, admin=True)
+        self.assertEqual(self.post("/api/plan.save", {"task_id": child["id"]}, admin=True)[0], 200)
+
+        question = "本周有哪些计划"
+        _, web = self.post("/api/assistant.chat", {"message": question}, admin=True)
+        self.assertEqual(self.post(callback, {"sessionId": "weekly", "text": question})[0], 200)
+        self.drain()
+        _, _, message = self.gateway.received[0]
+        self.assertEqual(message, {"sessionId": "weekly", "format": "markdown", "text": web["reply"]})
+        self.assertIn("\n\n- **开发工作日报系统**\n  - 进展时间线（进行中）", message["text"])
+
     def test_model_driven_write_is_confirmed_only_in_the_requesting_session(self):
         path = self.settings("save", self.credentials)["callback_path"]
         model = {"model": "office-test", "base_url": f"http://127.0.0.1:{self.gateway.server_port}/model/v1"}

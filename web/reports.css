@@ -19,14 +19,7 @@
 .rp-tabs button { color:var(--muted); font-size:13px; padding:10px 0; border-bottom:2px solid transparent; margin-bottom:-1px; }
 .rp-tabs button[aria-selected=true] { color:var(--accent); border-color:var(--accent); font-weight:650; }
 .rp-tabs button span { font-size:11px; font-variant-numeric:tabular-nums; }
-.rp-prose { padding:19px 0 22px; overflow-wrap:anywhere; line-height:1.85; }
-.rp-prose h3 { font-size:16px; line-height:1.45; margin:22px 0 9px; }
-.rp-prose h4 { font-size:14px; margin:16px 0 5px; }
-.rp-prose p { margin:0 0 10px; color:#40514a; font-size:14px; }
-.rp-prose>:first-child { margin-top:0; }
-.rp-prose .rp-bullet { padding-left:15px; position:relative; }
-.rp-bullet::before { content:""; position:absolute; top:.7em; left:2px; width:4px; height:4px; border-radius:50%; background:#6d8a7d; }
-.rp-prose .rp-note { padding-left:15px; color:var(--muted); }
+.rp-prose { padding:19px 0 22px; color:#40514a; font-size:14px; line-height:1.85; }
 .rp-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px 16px; border-top:1px solid var(--line); padding:8px 0; }
 .rp-tools small { margin-right:auto; color:var(--muted); font-size:11px; }
 .rp-generation-status { margin:16px 0 0; color:var(--muted); font-size:13px; }

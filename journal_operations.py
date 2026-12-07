@@ -1,5 +1,6 @@
 """Read journal data or prepare a versioned, one-time confirmation for a local change."""
 import json
+import re
 from secrets import token_urlsafe
 from threading import Lock
 from weakref import WeakValueDictionary
@@ -167,14 +168,46 @@ def task_label(task_id, tasks_by_id):
     return "里的".join(tasks_by_id[ident]["title"] for ident in path)
 
 
-def _detail_lines(row, indent):
-    lines = []
+_MARKDOWN_TOKENS = re.compile(
+    r"(?P<url>https?://[^\s\x00-\x1f\x7f<>\x22`\\，。；、！？：“”‘’「」『』（）【】《》]+)"
+    r"|[\\`*_\[\]<>&~|]|^[#>+-](?=\s)|^[-=](?=[-=]{2,}$)", re.I)
+
+
+def markdown_text(value):
+    """Quote record text inside a Markdown list item, preserving clickable HTTP URLs."""
+    text = " ".join(str(value).splitlines()).strip()
+
+    def quote(match):
+        url = match["url"]
+        if not url:
+            return "\\" + match[0]
+        excess = {right: url.count(right) - url.count(left) for left, right in ("()", "[]", "{}")}
+        end = len(url)
+        while end:
+            last = url[end - 1]
+            if excess.get(last, 0) > 0:
+                excess[last] -= 1
+            elif last not in ".,;:!?'…":
+                break
+            end -= 1
+        return f"<{url[:end]}>" + url[end:]
+
+    text = _MARKDOWN_TOKENS.sub(quote, text)
+    return re.sub(r"^(\d{1,9})([.)])(?=\s)", r"\1\\\2", text)
+
+
+def _list_item(indent, text, row=None):
+    """Keep multiline detail and attachment names inside their owning list item."""
+    lines = [indent + "- " + text]
+    if row is None:
+        return lines[0]
     detail = (row.get("detail") or "").strip()
     if detail and detail != row["title"].strip():
-        lines.extend(indent + line for line in detail.splitlines())
+        lines.extend(indent + "  " + markdown_text(line) if line.strip() else "" for line in detail.splitlines())
     if row.get("attachments"):
-        lines.append(indent + "附件：" + "、".join(f["name"] for f in row["attachments"]))
-    return lines
+        names = "、".join(markdown_text(f["name"]) for f in row["attachments"])
+        lines.append(indent + "  附件：" + names)
+    return "  \n".join(lines)
 
 
 def progress_result(entries, plan_labels, plan_task_ids, *, span=None, is_key=None, filtered=False):
@@ -185,7 +218,7 @@ def progress_result(entries, plan_labels, plan_task_ids, *, span=None, is_key=No
     if not entries:
         return {"reply": period + ("没有找到符合条件的" if filtered else "还没有记录") + kind + "。",
                 "references": []}
-    lines = [f"{period}共记录了 {len(entries)} 条{kind}。", ""]
+    lines = [f"**{period}{kind}**，共 {len(entries)} 条。", ""]
     refs = []
     single_day = len(span_parts) == 1
     previous = None
@@ -194,13 +227,12 @@ def progress_result(entries, plan_labels, plan_task_ids, *, span=None, is_key=No
         if not single_day and day != previous:
             if previous is not None:
                 lines.append("")
-            lines.append(_date_label(day))
+            lines.extend([f"**{_date_label(day)}**", ""])
         previous = day
         task = plan_labels.get(row["plan_id"])
-        badge = "【关键进展】" if is_key is None and row.get("is_key") else ""
-        suffix = f"（{task}）" if task else ""
-        lines.append(f"• {badge}{row['title']}{suffix}")
-        lines.extend(_detail_lines(row, "  "))
+        badge = "**关键进展** · " if is_key is None and row.get("is_key") else ""
+        suffix = f"（{markdown_text(task)}）" if task else ""
+        lines.append(_list_item("", badge + markdown_text(row["title"]) + suffix, row))
         ref = {"type": "entry", "id": row["id"], "title": row["title"], "day": day,
                "plan_id": row["plan_id"]}
         if row["plan_id"] in plan_task_ids:
@@ -221,12 +253,13 @@ def _task_listing(rows, tasks, *, weekly, details):
     def visit(nodes, indent):
         for ident, children in nodes.items():
             task = tasks[ident]
-            title = task["title"]
+            title = markdown_text(task["title"])
+            label = f"**{title}**" if children else title
             row = by_task.get(ident)
             if row is None:
-                lines.append(f"{indent}「{title}」下的任务")
+                lines.append(_list_item(indent, label))
             else:
-                ref = {"type":"plan" if weekly else "task", "id":row["id"], "title":title}
+                ref = {"type":"plan" if weekly else "task", "id":row["id"], "title":task["title"]}
                 if weekly:
                     ref.update(task_id=ident, week=row["week"])
                 elif task["parent_id"]:
@@ -237,21 +270,21 @@ def _task_listing(rows, tasks, *, weekly, details):
                     meta.append("已置顶")
                 if row["due"]:
                     meta.append(_date_label(row["due"]) + "截止")
-                lines.append(f"{indent}{len(refs)}. {title}（{'，'.join(meta)}）")
-                if details:
-                    lines.extend(_detail_lines(row, indent + "   "))
-            visit(children, indent + "   ")
+                lines.append(_list_item(indent, f"{label}（{'，'.join(meta)}）", row if details else None))
+            visit(children, indent + "  ")
 
     visit(tree, "")
     return lines, refs
 
 
-def _week_label(week):
+def _week_label(week, *, plan=False):
     monday = domain._monday(week)
     start, end = max(monday, domain.FIRST_DAY), min(domain._sunday(monday), domain.LAST_DAY)
     dates = f"{_date_label(start)}到{_date_label(end)}"
     distance = (monday - domain._monday(domain._today())).days
-    relative = {-7: "上周", 0: "这周", 7: "下周"}.get(distance)
+    relative = {-7: "上周", 0: "本周", 7: "下周"}.get(distance)
+    if plan:
+        return f"{relative or '周'}计划（{dates}）"
     return f"{relative}（{dates}）" if relative else dates
 
 
@@ -291,14 +324,14 @@ def _journal_list(db, action, p):
                                 details=not weekly and bool(item_id or p.get("query")))
     if weekly:
         week = domain._date(selected[0]["week"]) if selected else target
-        period = _week_label(week)
+        period = _week_label(week, plan=True)
         filtered = bool(p.keys() - {"week"})
         if filtered:
-            heading = f"{period}有 {len(refs)} 项计划任务符合条件。" if refs else f"{period}没有找到符合条件的计划任务。"
+            heading = f"**{period}**，符合条件的有 {len(refs)} 项。" if refs else f"{period}没有找到符合条件的计划任务。"
         else:
-            heading = f"{period}安排了 {len(refs)} 项任务。" if refs else f"{period}还没有安排任务。"
+            heading = f"**{period}**，共 {len(refs)} 项。" if refs else f"{period}还没有安排任务。"
     else:
-        heading = f"找到 {len(refs)} 项任务。" if refs else ("没有找到符合条件的任务。" if p else "任务库里还没有任务。")
+        heading = f"**任务清单**，共 {len(refs)} 项。" if refs else ("没有找到符合条件的任务。" if p else "任务库里还没有任务。")
     return {"reply": "\n".join([heading, "", *lines]) if lines else heading, "references": refs}
 
 
@@ -311,7 +344,7 @@ def _read(db, action, p):
         if "day" in p:
             marks = [mark for mark in marks if mark["day"] == p["day"]]
         reasons = {"default":"默认，无进展", "progress":"当天有进展", "manual":"手动标记"}
-        return {"reply": "\n".join(f"{m['day']} · {DAY_MARKS[m['kind']]}（{reasons[m['source']]}）" for m in marks)
+        return {"reply": "\n".join(f"- **{m['day']}** · {DAY_MARKS[m['kind']]}（{reasons[m['source']]}）" for m in marks)
                 or "这段时间没有可标记休息或加班的日期。"}
     if action in ("task.list", "plan.list", "entry.list"):
         return _journal_list(db, action, p)
@@ -321,7 +354,7 @@ def _read(db, action, p):
             lines, refs = [], []
             for row in report["archives"]:
                 saved = domain._utc_timestamp(row["created_at"]).astimezone(collector.ZONE)
-                lines.append(f"• {row['title']}（{_date_label(saved)} {saved:%H:%M} 归档）")
+                lines.append(f"- {markdown_text(row['title'])}（{_date_label(saved)} {saved:%H:%M} 归档）")
                 refs.append({"type": "report", "id": row["id"], "title": row["title"]})
             return {"reply": "\n".join(lines) or "这段时间还没有归档报告。", "references": refs}
         if action == "report.get" and not report["markdown"]:
@@ -332,19 +365,19 @@ def _read(db, action, p):
         selected = db.execute("SELECT chat_profile FROM assistant_prefs WHERE id=1").fetchone()["chat_profile"]
         lines = []
         for row in rows:
-            model = f"（{row['model']}）" if row["name"] != row["model"] else ""
-            current = " · 当前使用" if row["id"] == selected else ""
-            lines.append(f"• {row['name']}{model}{current}")
+            model = f"（{markdown_text(row['model'])}）" if row["name"] != row["model"] else ""
+            current = " · **当前使用**" if row["id"] == selected else ""
+            lines.append(f"- {markdown_text(row['name'])}{model}{current}")
         refs = [{"type":"model", "id":row["id"], "title":row["name"]} for row in rows]
         return {"reply":"\n".join(lines) or "还没有配置模型。", "references":refs}
     result = collector.dispatch(db, action, p)
     if action == "collector.settings":
-        return {"reply":_collector_summary(result)}
+        return {"reply": _format_summary(_collector_items(result))[1]}
     if action == "collector.source":
         return {"reply":result["raw"]}
     rows = result["items"]
     states = {"pending":"待确认", "confirmed":"已确认", "ignored":"已忽略"}
-    lines = [f"• {row['title']}（{states[row['status']]}）" for row in rows]
+    lines = [f"- {markdown_text(row['title'])}（{states[row['status']]}）" for row in rows]
     refs = [{"type":"collector", "id":row["id"], "title":row["title"], "day":row["day"]} for row in rows]
     return {"reply":"\n".join(lines) or "当天还没有采集草稿。", "references":refs}
 
@@ -473,11 +506,10 @@ def _write(db, action, p, refs):
     return assistant_service.dispatch(db, action, p)
 
 
-def _collector_summary(config):
-    projects = "\n".join("- " + path for path in config["projects"]) or "未配置项目"
+def _collector_items(config):
     schedule = ("每天 " + config["time"] + "（北京时间）自动起草" if config["enabled"]
                 else "已关闭每日自动起草，设置时间为 " + config["time"] + "（北京时间）")
-    return "采集的项目目录：\n" + projects + "\n" + schedule
+    return [("采集的项目目录", config["projects"] or "未配置项目"), schedule]
 
 
 def _task_name(db, task):
@@ -494,40 +526,40 @@ def _task_name(db, task):
     return "里的".join(reversed(names))
 
 
-def _summary(db, action, p, refs):
+def _summary_items(db, action, p, refs):
     if action == "day.mark":
         if p["kind"] is None:
             label = "撤销" + DAY_MARKS.get(refs["mark"], "每日标记")
         else:
             label = "标记为" + DAY_MARKS[p["kind"]]
-        return p["day"] + " · " + label
+        return [p["day"] + " · " + label]
     if action == "collector.save":
-        return _collector_summary(p)
+        return _collector_items(p)
     if action == "work.record":
         task_name = _task_name(db, refs["task"]) if refs["task"] else p["task_title"]
-        lines = [("关联任务：" if refs["task"] else "新建" + KIND[p.get("task_kind", "short")] + "任务：") + task_name,
+        lines = [("关联任务" if refs["task"] else "新建" + KIND[p.get("task_kind", "short")] + "任务", task_name),
                  ("已在周计划中" if refs["plan"] else "加入周计划") + "（" + refs["week"] + " 起）",
-                 "进展日期：" + p["day"], "进展标题：" + p["title"]]
+                 ("进展日期", p["day"]), ("进展标题", p["title"])]
         if p.get("detail"):
-            lines.append("内容：" + p["detail"])
+            lines.append(("内容", p["detail"]))
         if "is_key" in p:
-            lines.append("进展标记：" + ("关键进展" if p["is_key"] else "普通进展"))
+            lines.append(("进展标记", "关键进展" if p["is_key"] else "普通进展"))
         if p.get("attachments"):
-            lines.append("附件：" + "、".join(f["name"] for f in p["attachments"]))
+            lines.append(("附件", "、".join(f["name"] for f in p["attachments"])))
         if p.get("complete_task"):
             lines.append("同时将任务「" + task_name + "」标记为完成")
-        return "\n".join(lines)
+        return lines
     if action == "plan.save" and "new_task" in p:
         task = p["new_task"]
         task_refs = {"parent_id": refs["new_parent"]} if "new_parent" in refs else {}
         lines = []
         if "new_parent" in p:
-            lines.extend(["新建父任务", _summary(db, "task.save", p["new_parent"], task_refs),
+            lines.extend(["新建父任务", *_summary_items(db, "task.save", p["new_parent"], task_refs),
                           f"在「{p['new_parent']['title']}」下新建子任务"])
         elif task.get("parent_id"):
             lines.append("新建子任务")
-        lines.extend([_summary(db, "task.save", task, task_refs), f"将「{task['title']}」加入周计划（{p['week']} 起）"])
-        return "\n".join(lines)
+        lines.extend([*_summary_items(db, "task.save", task, task_refs), f"将「{task['title']}」加入周计划（{p['week']} 起）"])
+        return lines
     lines = []
     for field, value in p.items():
         if field not in LABELS:
@@ -544,13 +576,13 @@ def _summary(db, action, p, refs):
         elif value is None or value == "":
             value = "清除"
         label = "任务详情" if action == "task.save" and field == "detail" else LABELS[field]
-        lines.append(f"{label}：{value}")
+        lines.append((label, str(value)))
     if action == "task.save" and p.get("parent_id") and refs.get("id", {}).get("pinned"):
         lines.append("移为子任务后会自动取消置顶")
     if "membership" in refs and refs["membership"] is None:
         lines.append("将该任务加入工作日期所在周的计划")
     if action == "collector.run":
-        lines.extend(["项目：" + "、".join(refs["projects"])])
+        lines.append(("项目", "、".join(refs["projects"])))
         model = refs["collector_model"]
         if model:
             lines.append(f"匹配的 Codex 回复将交给已配置的模型「{model['name']}」整理。")
@@ -564,11 +596,38 @@ def _summary(db, action, p, refs):
         previous = refs["id"]
         if previous["has_key"] and _origin(previous["base_url"]) != _origin(p["base_url"]):
             lines.append("地址已跨源变更，保存时会清除这项连接原有的 API Key。")
-    if action == "report.archive":
-        lines.extend(["", p["markdown"]])
     if action in ("entry.save", "task.save") and p.get("attachments"):
-        lines.append("附件：" + "、".join(f["name"] for f in p["attachments"]))
-    return "\n".join(lines)
+        lines.append(("附件", "、".join(f["name"] for f in p["attachments"])))
+    return lines
+
+
+def _format_summary(items, report=""):
+    plain, markdown = [], []
+    for item in items:
+        if isinstance(item, tuple):
+            label, value = item
+            if isinstance(value, list):
+                plain.append(label + "：\n" + "\n".join("- " + line for line in value))
+                markdown.append(f"- **{label}**")
+                for path in value:
+                    # A code span keeps path separators and underscores literal on both platforms.
+                    longest = max((len(run) for run in re.findall(r"`+", path)), default=0)
+                    fence = "`" * (longest + 1)
+                    markdown.append(f"  - {fence} {path} {fence}")
+                continue
+            plain.append(f"{label}：{value}")
+            prefix = f"- **{label}**："
+        else:
+            value = item
+            plain.append(value)
+            prefix = "- "
+        # Continuation lines stay inside their field, including text that resembles another field.
+        markdown.append(prefix + "  \n  ".join(markdown_text(line) for line in value.splitlines()))
+    if report:
+        # The stored report already contains Markdown headings, lists and paragraphs.
+        for output in (plain, markdown):
+            output.extend(["", report])
+    return "\n".join(plain), "\n".join(markdown)
 
 
 def prepare(db, action, params):
@@ -623,8 +682,10 @@ def _prepare(db, action, p):
         title = "新建父子任务并将子任务加入周计划" if "new_parent" in p else "新建任务并加入周计划"
     if action in ("task.save", "entry.save"):
         title = ("更新" if "id" in p else "新建") + {"task.save": "任务", "entry.save": "进展"}[action]
+    summary, summary_markdown = _format_summary(_summary_items(db, action, p, refs), p.get("markdown", ""))
     return {"reply": "你看这样可以吗？确认后我就执行。", "operation": {
-        "action": action, "token": token, "title": title, "summary": _summary(db, action, p, refs), "params": visible}}
+        "action": action, "token": token, "title": title, "summary": summary,
+        "summary_markdown": summary_markdown, "params": visible}}
 
 
 def execute(db, token):
@@ -753,7 +814,9 @@ def _record_receipt(db, token, action, p, refs, result):
         reply = result["message"]
     elif action == "model.test":
         reply = ("连接测试通过。" if result["ok"] else "连接测试失败。") + result["message"]
-    receipt = {"reply": reply, "result": result}
+    # Receipt wording and inserted record names are plain text. Escape once at
+    # the display boundary and leave the structured result available for follow-ups.
+    receipt = {"reply": "  \n".join(markdown_text(line) for line in reply.splitlines()), "result": result}
     db.execute("UPDATE assistant_operations SET receipt=? WHERE token=?", (json.dumps(receipt), token))
     return receipt
 

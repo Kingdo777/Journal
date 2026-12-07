@@ -18,8 +18,11 @@ def init(db):
         PRIMARY KEY(binding, session_id))""")
 
 
-def _review(operation):
-    return f"**{operation['title']}**\n\n" + operation["summary"].replace("\n", "  \n")
+def _review(operation, number=None):
+    title = operation["title"]
+    if number is not None:
+        title = f"{number}. {title}"
+    return f"**{title}**\n\n{operation['summary_markdown']}"
 
 
 def _operation_cards(db, result):
@@ -40,18 +43,25 @@ def _format_response(db, result):
     reply = result["reply"]
     refs = result.get("references", [])[:20]
     drafts = result.get("drafts", [])
-    if any(not draft.get("plan_id") for draft in drafts):
-        titles = "、".join("「" + d["title"] + "」" for d in drafts if not d.get("plan_id"))
-        return f"请补充{titles}各自对应的任务，再确认这次进展。", {}, refs
+    unassigned = [journal_operations.markdown_text(d["title"]) for d in drafts if not d.get("plan_id")]
+    if len(unassigned) == 1:
+        return f"「{unassigned[0]}」是哪项任务的进展？", {}, refs
+    if unassigned:
+        items = "\n".join("- " + title for title in unassigned)
+        return "请告诉我下面每条进展各自对应哪项任务。\n\n" + items, {}, refs
     if result.get("operation") or result.get("status_change") or drafts:
         cards = domain._transact(db, _operation_cards, result)
-        reviews = "\n\n".join(_review(card) for card in cards)
-        return (f"{reply}\n\n{reviews}\n\n回复「确认」执行，或回复「取消」。",
+        reviews = [_review(card, i if len(cards) > 1 else None) for i, card in enumerate(cards, 1)]
+        instruction = "回复 **确认** 执行，或回复 **取消**。"
+        if len(cards) > 1:
+            instruction = f"回复 **确认** 保存以上 {len(cards)} 条进展，或回复 **取消**。"
+        return ("\n\n".join([*reviews, instruction]),
                 {"tokens": [card["token"] for card in cards]}, refs)
     choices = result.get("choices", [])
     if choices:
-        lines = [f"{i}. " + re.sub(r"^\d+\.\s*", "", c["label"]) for i, c in enumerate(choices, 1)]
-        return ("\n\n".join([reply, "\n".join(lines), "请回复对应的数字。"]),
+        labels = [journal_operations.markdown_text(re.sub(r"^\d+\.\s*", "", c["label"])) for c in choices]
+        lines = [f"{i}. {label}" for i, label in enumerate(labels, 1)]
+        return ("\n\n".join([reply, "\n".join(lines), "回复对应的数字即可选择，或回复 **取消**。"]),
                 {"choices": [c["message"] for c in choices]}, refs)
     return reply, {}, refs
 

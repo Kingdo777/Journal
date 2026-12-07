@@ -1,5 +1,6 @@
 import {MIN_DAY, MAX_DAY, inRange} from './date-range.js';
 import {escapeHTML as escape, linkifyText} from './text-links.js';
+import {renderMarkdown} from './markdown.js';
 
 const glyphs = {
   bolt: '<path d="m12 2-8 12h6l-1 8 10-13h-7l1-7Z"/>',
@@ -61,6 +62,7 @@ function logFor(id) {
 }
 function record(id, item) {
   const log = logFor(id);
+  if(item.role==='assistant')item.format='markdown';
   log.push({uid:key(), ...item});
   persist();
   return log.at(-1);
@@ -364,21 +366,22 @@ function navigationLink(ctx,nav) {
   if(typeof nav.focus==='string'&&nav.focus.length<=120)params.focus=nav.focus;
   return '<a class="btn" href="'+escape(ctx.nav(nav.page,params))+'">打开'+destinations[nav.page]+'</a>';
 }
-// Older saved query replies ended every result with a separate database key.
-// Only shorten the displayed copy; historyMessage still has the original for follow-ups.
+// Hide database keys printed by early releases while preserving the stored follow-up context.
 function replyHTML(message) {
-  const text=String(message.content??'');
+  let text=String(message.content??'');
   if(message.role!=='assistant')return escape(text);
-  if(message.references?.length) {
-    const heading=/^([^\n]+)(\n\n[\s\S]+)$/.exec(text);
-    if(heading)return '<strong>'+escape(heading[1])+'</strong>'+escape(heading[2]);
+  if(text.startsWith('- ') && text.includes('\n  ID：')) {
+    const rows=text.slice(2).split('\n- ');
+    const recordLine=/^(?:[^\n]+ · (?:进行中|挂起|放弃|完成)(?: · 已置顶)?(?: · 截止 \d{4}-\d{2}-\d{2})?|\d{4}-\d{2}-\d{2} · [^\n]+ · [^\n]+)\n/;
+    const keyLine=/\n  ID：(?:[a-f0-9]{32}|p:\d{4}-\d{2}-\d{2}:(?:r:)?[a-f0-9]{32}(?::\d{4}-\d{2}-\d{2})?)$/;
+    if(rows.every(row=>recordLine.test(row) && keyLine.test(row))){
+      text='- '+rows.map(row=>row.replace(keyLine,'')).join('\n- ');
+    }
   }
-  if(!text.startsWith('- ') || !text.includes('\n  ID：'))return escape(text);
-  const rows=text.slice(2).split('\n- ');
-  const recordLine=/^(?:[^\n]+ · (?:进行中|挂起|放弃|完成)(?: · 已置顶)?(?: · 截止 \d{4}-\d{2}-\d{2})?|\d{4}-\d{2}-\d{2} · [^\n]+ · [^\n]+)\n/;
-  const keyLine=/\n  ID：(?:[a-f0-9]{32}|p:\d{4}-\d{2}-\d{2}:(?:r:)?[a-f0-9]{32}(?::\d{4}-\d{2}-\d{2})?)$/;
-  if(!rows.every(row=>recordLine.test(row) && keyLine.test(row)))return escape(text);
-  return escape('- '+rows.map(row=>row.replace(keyLine,'')).join('\n- '));
+  // Historical queries used explicit global numbering and indentation for follow-ups.
+  const legacy=!message.format && message.references?.length && /^([^\n*#]+)\n\n((?: *「[^\n]+」下的任务| *\d+\. |[^\n]*\n• |• )[\s\S]*)$/.exec(text);
+  if(legacy)return '<p><strong>'+escape(legacy[1])+'</strong></p><div class="wa-legacy-lines">'+linkifyText(legacy[2])+'</div>';
+  return renderMarkdown(text);
 }
 
 function displayOperationSummary(op) {
@@ -396,17 +399,18 @@ function operationCard(message) {
   const locked=pendingOperations.has(op.token)?' disabled':'';
   const state=message.operationState;
   const confirmLabel=op.action==='work.record'&&op.params?.task_title?'确认新增并记录':'确认执行';
-  const actions=state?'<small>'+escape(state==='done'?(message.operationReply||'已执行'):'已取消')+'</small>':
+  const actions=state?'<div class="journal-md wa-receipt">'+renderMarkdown(state==='done'?(message.operationReply||'已执行'):'已取消')+'</div>':
     '<div class="wa-actions"><button class="btn primary" type="button" data-run-operation="'+escape(message.uid)+'"'+locked+'>'+confirmLabel+'</button>'+
     '<button class="btn" type="button" data-cancel-operation="'+escape(message.uid)+'"'+locked+'>取消</button></div>';
   const hasTaskContent=['task.save','entry.save','work.record','collector.confirm'].includes(op.action)||op.params?.new_task;
   const text=displayOperationSummary(op);
-  const summary=hasTaskContent?linkifyText(text):escape(text);
-  return '<section class="wa-draft"><strong>'+escape(op.title||'待确认操作')+'</strong><p>'+summary+'</p>'+actions+'</section>';
+  const summary=op.summary_markdown?'<div class="journal-md wa-operation-summary">'+renderMarkdown(op.summary_markdown)+'</div>':
+    '<p>'+(hasTaskContent?linkifyText(text):escape(text))+'</p>';
+  return '<section class="wa-draft"><strong>'+escape(op.title||'待确认操作')+'</strong>'+summary+actions+'</section>';
 }
 function chatMessage(a,m){
   if(m.kind==='snapshot'){
-    return '<article class="wa-message wa-bot"><div class="wa-author">'+icon('file',13)+' 报告快照</div><strong>'+escape(m.label||'已发送到当前对话')+'</strong><details class="wa-snapshot"><summary>查看报告正文</summary><pre>'+escape(m.content)+'</pre></details></article>';
+    return '<article class="wa-message wa-bot"><div class="wa-author">'+icon('file',13)+' 报告快照</div><strong>'+escape(m.label||'已发送到当前对话')+'</strong><details class="wa-snapshot"><summary>查看报告正文</summary><div class="journal-md">'+renderMarkdown(m.content)+'</div></details></article>';
   }
   const role=m.role==='user'?'wa-user':'wa-bot';
   const buttons=(m.drafts||[]).map((d,i)=>draftCard(a,m,d,i)).join('');
@@ -422,7 +426,7 @@ function chatMessage(a,m){
   const choices=m.choices?.length&&m===logFor(threadKey).at(-1)?'<div class="wa-quick">'+m.choices.map(choice=>
     '<button type="button" data-example="'+escape(choice.message)+'">'+escape(choice.label)+'</button>').join('')+'</div>':'';
   return '<article class="wa-message '+role+'">'+(m.role==='user'?'':'<div class="wa-author">'+icon('spark',12)+' 工作助手</div>')+
-    (m.content?'<div class="wa-message-text">'+replyHTML(m)+'</div>':'')+(attachments?'<div class="wa-files">'+attachments+'</div>':'')+buttons+status+operationCard(m)+navigationLink(a.ctx,m.navigation)+choices+'</article>'+
+    (m.content?'<div class="wa-message-text'+(m.role==='assistant'?' journal-md':'')+'">'+replyHTML(m)+'</div>':'')+(attachments?'<div class="wa-files">'+attachments+'</div>':'')+buttons+status+operationCard(m)+navigationLink(a.ctx,m.navigation)+choices+'</article>'+
     (issue?'<article class="wa-message wa-bot"><div class="wa-message-text wa-error">'+escape(issue)+'</div></article>':'');
 }
 function chatHTML(a) {

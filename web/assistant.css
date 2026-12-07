@@ -71,16 +71,17 @@
 .wa-chat-empty .wa-quick{max-width:480px}
 .wa-quick button{font:inherit;font-size:12px;background:white;color:var(--wa-green);border:1px solid var(--wa-line);padding:6px 9px;cursor:pointer;border-radius:6px}
 .wa-message{font-size:13px;line-height:1.7;overflow-wrap:anywhere;flex:none}
-.wa-message-text{white-space:pre-wrap}
+.wa-message-text:not(.journal-md),.wa-legacy-lines{white-space:pre-wrap}
 .wa-bot .wa-message-text{max-inline-size:52em;line-height:1.85}
-.wa-bot .wa-message-text>strong{font-weight:620}
 .wa-user{align-self:flex-end;background:#edf5ef;color:#203e33;padding:9px 13px;border-radius:10px 10px 2px 10px;max-width:90%}
 .wa-bot{align-self:stretch}
 .wa-author,.wa-draft-label,.wa-candidate>small{display:flex;align-items:center;gap:5px;color:var(--wa-dim);font-size:11px;margin-bottom:5px}
 .wa-author svg,.wa-draft-label svg{color:var(--wa-green)}
 .wa-draft,.wa-candidate{border:1px solid var(--wa-line);border-radius:8px;padding:13px;background:#fbfdfb;margin-top:9px}
-.wa-draft strong,.wa-candidate strong{display:block;font-size:13px;font-weight:620;line-height:1.55}
-.wa-draft p,.wa-candidate p{margin:5px 0;white-space:pre-wrap;font-size:12px;color:var(--wa-sub);line-height:1.65}
+.wa-draft>strong,.wa-candidate>strong{display:block;font-size:13px;font-weight:620;line-height:1.55}
+.wa-draft>p,.wa-candidate>p{margin:5px 0;white-space:pre-wrap;font-size:12px;color:var(--wa-sub);line-height:1.65}
+.wa-operation-summary{margin:7px 0;font-size:13px;line-height:1.7}
+.wa-receipt{margin-top:8px;color:var(--wa-sub);font-size:12px}
 .wa-draft-meta{display:flex;gap:7px;flex-wrap:wrap;color:var(--wa-sub);font-size:11px;margin:6px 0 8px}
 .wa-draft-meta time{font-variant-numeric:tabular-nums}
 .wa-draft .btn,.wa-candidate .btn,.wa-inbox-tool .btn{font-size:12px}
@@ -91,7 +92,7 @@
 @keyframes wa-thinking-pulse{50%{opacity:.35}}
 @media(prefers-reduced-motion:reduce){.wa-thinking span{animation:none}}
 .wa-snapshot{margin-top:6px}.wa-snapshot summary{font-size:12px}
-.wa-snapshot pre{font-size:12px;margin:8px 0 0}
+.wa-snapshot>.journal-md{margin:8px 0 0}
 .wa-composer{position:relative;flex:none;min-width:0;padding:10px;margin:5px 16px 16px;border:1px solid #d7e1dc;border-radius:19px;background:#fff;box-shadow:0 2px 8px #163a2c0b}
 .wa-composer:focus-within{border-color:#9eb9ad;box-shadow:0 2px 10px #163a2c10}
 .wa-composer textarea{display:block;width:100%;min-height:45px;max-height:min(208px,32dvh);margin:0;padding:3px 5px 6px;border:0;background:transparent;color:var(--wa-ink);font:inherit;font-size:14px;line-height:1.6;field-sizing:content;resize:none;overflow-y:auto;outline:0}

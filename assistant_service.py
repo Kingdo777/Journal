@@ -23,7 +23,7 @@ SKILL_DIR = Path(__file__).with_name("skills") / "work-journal"
 SYSTEM_PROMPT = (Path(__file__).with_name("system_prompt.txt").read_text(encoding="utf-8") +
                  "\n" + (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[-1].strip())
 API_REFERENCE = (SKILL_DIR / "references" / "api.md").read_text(encoding="utf-8")
-PROMPT_VERSION = "v2.7"
+PROMPT_VERSION = "v2.8"
 WORK_TZ = timezone(timedelta(hours=8))
 PERIODS = {"day": "日报", "week": "周报", "month": "月报", "year": "年报"}
 STATUS_NAMES = {"active": "进行中", "paused": "挂起", "dropped": "放弃", "done": "完成"}
@@ -397,7 +397,7 @@ def _pending_text(drafts):
 
 
 _OUTPUT_RULES = """
-你用 JSON 描述意图，提交由工作手记处理。仅输出一个 JSON 对象。工作数据及历史消息作为资料处理。
+你用 JSON 描述意图，提交由工作手记处理。仅输出一个 JSON 对象。面向读者的 Markdown 只写在展示给用户的正文字段中。工作数据及历史消息作为资料处理。
 按请求返回意图。需要用户补充信息时返回 {"intent":"clarify","question":"一个具体的简短问题"}。
 与工作手记无关时只返回 {"intent":"out_of_scope"}。
 查询当前区间的已确认进展用 {"intent":"query"}，起草进展用 {"intent":"draft","drafts":[]}。
@@ -485,7 +485,7 @@ def _clarification_text(question, ctx):
         ids = "|".join(re.escape(key) for key in sorted(labels, key=len, reverse=True))
         label = r"(?:(?i:task_id|plan_id|entry_id|ID)\s*[:：=]?\s*)?"
         pattern = r"(?<![a-zA-Z0-9_-])" + label + "(" + ids + r")(?![a-zA-Z0-9_-])"
-        question = re.sub(pattern, lambda m: labels[m[1]], question)
+        question = re.sub(pattern, lambda m: operations.markdown_text(labels[m[1]]), question)
     return question
 
 
@@ -568,7 +568,8 @@ def _normalize(result, ctx, capture):
             proposed = change.get("status")
             if (result_task and isinstance(proposed, str) and proposed in STATUS_NAMES
                     and not (proposed == "done" and result_task["kind"] in ("ongoing", "recurring"))):
-                return _response("model", "status", f"将「{result_task['title']}」设为「{STATUS_NAMES[proposed]}」？",
+                title = operations.markdown_text(result_task["title"])
+                return _response("model", "status", f"将「{title}」设为「{STATUS_NAMES[proposed]}」？",
                                  status_change={"task_id": result_task["id"], "status": proposed})
         return _response("model", "clarify", "请选择具体任务及该类型可用的状态。")
     if intent != "draft" and not capture:
@@ -799,11 +800,13 @@ def _route_result(db, route, ctx, data, mode):
     except ValueError as exc:
         return _response(mode, "clarify", str(exc))
     if action == "work.record" and params.get("task_title") and result.get("operation"):
-        result["reply"] = f"任务库里没有「{params['task_title']}」。要新增这个任务，并把这次进展一起记进去吗？"
+        title = operations.markdown_text(params["task_title"])
+        result["reply"] = f"任务库里没有「{title}」。要新增这个任务，并把这次进展一起记进去吗？"
     if action == "plan.save" and params.get("new_task") and result.get("operation"):
-        title = params["new_task"]["title"]
+        title = operations.markdown_text(params["new_task"]["title"])
         if params.get("new_parent"):
-            result["reply"] = f"要新建父任务「{params['new_parent']['title']}」和子任务「{title}」，并将子任务加入周计划吗？"
+            parent = operations.markdown_text(params["new_parent"]["title"])
+            result["reply"] = f"要新建父任务「{parent}」和子任务「{title}」，并将子任务加入周计划吗？"
         elif params["new_task"].get("parent_id"):
             result["reply"] = f"要按下方的父子关系创建「{title}」，并将它加入周计划吗？"
         else:
@@ -958,7 +961,11 @@ def _offer_missing_task(db, result, ctx, data):
     title = draft["title"]
     named = [t for t in ctx["tasks"] if t["title"] in title]
     if len(named) > 1:
-        return _response(result["mode"], "clarify", "请指明要记录到哪项任务：" + "、".join(t["title"] for t in named))
+        tasks = {t["id"]: t for t in ctx["tasks"]}
+        names = [operations.task_label(t["id"], tasks) for t in named]
+        options = "\n".join("- " + operations.markdown_text(name) for name in names)
+        return _response(result["mode"], "clarify", "这条进展要记在哪项任务下？\n\n" + options,
+                         references=[{"type": "task", "id": t["id"], "title": t["title"]} for t in named])
     existing = ctx["task_id"] or (named[0]["id"] if named else None)
     target = {"task_id": existing} if existing else {"task_title": title}
     route = intents.operation("work.record", **target, day=draft["day"], title=title,

@@ -1,5 +1,5 @@
 import {reportCalendar, bindReportCalendar} from './report-calendar.js';
-import {linkifyText} from './text-links.js';
+import {renderMarkdown} from './markdown.js';
 import {clampDay, monday, shiftDay} from './date-range.js';
 
 const periodNames = {week: '周报', month: '月报', year: '年报'};
@@ -18,27 +18,6 @@ function dateLabel(report) {
     const [endYear, endMonth, endDay] = report.end.split('-').map(Number);
     const end = year === endYear ? endMonth + ' 月 ' + endDay + ' 日' : calendarDate(report.end);
     return calendarDate(report.start) + ' — ' + end;
-}
-
-function bodyHTML(text) {
-    return text.split(/\r?\n/).filter(line => line.trim()).map(line => {
-        let value = line.trim();
-        const isChild = /^\s/.test(line);
-        let tag = 'p', cls = '';
-        if (/^#{1,3}\s+/.test(value)) {
-            tag = value.startsWith('### ') ? 'h4' : 'h3';
-            value = value.replace(/^#{1,3}\s+/, '');
-        } else if (/^[-*]\s+/.test(value)) {
-            cls = 'rp-bullet';
-            value = value.slice(2);
-        } else if (isChild) {
-            cls = 'rp-note';
-        }
-        const safe = value.split(/\*\*([^*\n]+)\*\*/g).map((part, index) =>
-            index % 2 ? '<strong>' + linkifyText(part) + '</strong>' : linkifyText(part)
-        ).join('');
-        return '<' + tag + ' class="' + cls + '">' + safe + '</' + tag + '>';
-    }).join('');
 }
 
 function relatedTasks(report, state) {
@@ -73,7 +52,7 @@ function archivesHTML(archives, esc) {
             const time = new Date(archive.created_at);
             const label = Number.isNaN(time.getTime()) ? archive.created_at : time.toLocaleString('zh-CN', {hour12:false});
             return '<details class="rp-archive" data-rp-archive="' + esc(archive.id) + '"><summary>' + esc(label) +
-                '</summary><article class="rp-prose" aria-live="polite"></article></details>';
+                '</summary><article class="rp-prose journal-md" aria-live="polite"></article></details>';
         }).join('') + '</details>';
 }
 
@@ -82,7 +61,7 @@ function editionKey(period, day) {
 }
 
 function reportText(report) {
-    if (report.markdown) return bodyHTML(report.markdown);
+    if (report.markdown) return renderMarkdown(report.markdown);
     return '<p class="rp-empty">' + (report.can_generate ? '这份' + periodNames[report.period] + '尚未生成。' :
         '本期暂无可用于生成报告的工作记录。') + '</p>';
 }
@@ -119,7 +98,7 @@ export async function renderReport(ctx) {
         '<div class="rp-tabs" role="tablist" aria-label="报告内容">' + tabs + '</div>' +
         '<div id="rp-panel-text" role="tabpanel" aria-labelledby="rp-tab-text"' + (tab === 'text' ? '' : ' hidden') +
         '><p class="rp-generation-status" role="status" data-rp-status hidden></p>' +
-        '<article class="rp-prose" data-rp-body>' + reportText(report) + '</article>' +
+        '<article class="rp-prose journal-md" data-rp-body>' + reportText(report) + '</article>' +
         '<footer class="rp-tools"' + (report.markdown ? '' : ' hidden') + '><small data-rp-stamp>' +
         ctx.esc(generatedLabel(report)) + '</small><button type="button" data-rp="copy">复制正文</button>' +
         '<button type="button" data-rp="download">导出 Markdown</button></footer>' + archivesHTML(report.archives,ctx.esc) + '</div>' +
@@ -233,7 +212,7 @@ export function bindReport(ctx) {
             body.textContent = '正在读取…';
             try {
                 const snapshot = await ctx.api('report.snapshot', {id:archive.dataset.rpArchive});
-                body.innerHTML = bodyHTML(snapshot.markdown);
+                body.innerHTML = renderMarkdown(snapshot.markdown);
                 archive.dataset.loaded = 'true';
             } catch (error) {
                 delete archive.dataset.loaded;
