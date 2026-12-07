@@ -595,7 +595,8 @@ class WorklogTests(unittest.TestCase):
         self.assertTrue(all(ident not in listing["reply"] for ident in plans + tasks))
         history = [{"role":"assistant", "content":listing["reply"],
                     "references":[{**r, "title":"过期的名称"} for r in listing["references"]]}]
-        def choose_second(profile, system, messages):
+        def choose_second(profile, system, messages, *, structured):
+            self.assertTrue(structured)
             state = json.loads(messages[-1]["content"])["工作记录上下文"]
             first, second = state["最近清单引用"][0]["条目"]
             self.assertEqual((first["序号"], second["序号"], second["title"]), (1, 2, "验收"))

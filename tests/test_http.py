@@ -52,6 +52,11 @@ def http(method, url, body=None, content_type="application/json", legacy_workspa
     return int(head.split(b" ", 2)[1]), value
 
 
+def model_response(content, finish_reason="stop", **message_fields):
+    choice = {"message": {"role": "assistant", "content": content, **message_fields}, "finish_reason": finish_reason}
+    return io.BytesIO(json.dumps({"choices": [choice]}).encode())
+
+
 class HttpIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -356,6 +361,7 @@ class HttpIntegrationTests(unittest.TestCase):
                 code, error = http("POST", "/api/report.generate", month)
                 self.assertEqual(code, 400)
                 self.assertIn("完整", error["error"])
+                self.assertNotIn("response_format", json.loads(transport.return_value.open.call_args.args[0].data))
         previous = self.call("report.get", month)
         self.assertEqual((previous["markdown"], previous["generated_at"]), (first, generated["generated_at"]))
         with patch.object(server.assistant_service, "_completion", return_value=second) as infer:
@@ -718,6 +724,121 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertNotIn("operation", result)
         self.assertEqual(self.call("state", {})["tasks"], [])
 
+    def test_assistant_accepts_wrapped_structured_replies_without_repeating_inference(self):
+        self.add_model()
+        question = "是指上次验收的项目吗？"
+        content = json.dumps({"intent": "clarify", "question": question}, ensure_ascii=False)
+        for response in ("<think>上轮的示例是 {\"intent\":\"query\"}。</think>\n" + content,
+                         "```json\n" + content + "\n```"):
+            with self.subTest(response=response), patch.object(server.assistant_service.request, "build_opener") as transport:
+                send = transport.return_value.open
+                send.side_effect = [model_response(response)]
+                result = self.call("assistant.chat", {"message": "还是你前面说的那件事。"})
+                self.assertEqual((result["intent"], result["reply"]), ("clarify", question))
+                send.assert_called_once()
+
+    def test_assistant_retries_invalid_model_output_before_issuing_one_confirmation(self):
+        self.add_model()
+        history = [{"role": "user", "content": "先梳理验收范围。"},
+                   {"role": "assistant", "content": "要安排复核吗？"}]
+        message = {"message": "好，帮我新建复核安排。", "history": history}
+        rejected = json.dumps({"intent": "operation", "action": "task.save", "params": {"title": "错误草案"}})
+        valid = json.dumps({"intent": "operation", "action": "task.save", "params": {"title": "复核安排"}})
+        invalid_replies = {
+            "prose": model_response("结果如下：\n" + rejected),
+            "two objects": model_response(rejected + "\n" + valid),
+            "malformed JSON": model_response('{"intent":"operation",'),
+            "missing intent": model_response('{"message":"这里是我的回答"}'),
+            "invalid draft list": model_response('{"intent":"draft","drafts":"稍后补充"}'),
+            "truncated completion": model_response(rejected, "length"),
+            "empty completion": model_response(""),
+            "reasoning without an answer": model_response(None, reasoning_content=rejected),
+        }
+        for count, (case, first) in enumerate(invalid_replies.items(), 1):
+            with self.subTest(case=case), patch.object(server.assistant_service.request, "build_opener") as transport:
+                send = transport.return_value.open
+                send.side_effect = [first, model_response(valid)]
+                card = self.call("assistant.chat", message)["operation"]
+                self.assertEqual((card["action"], card["params"]["title"]), ("task.save", "复核安排"))
+                self.assertEqual(send.call_count, 2)
+                for call in send.call_args_list:
+                    payload = json.loads(call.args[0].data)
+                    self.assertEqual(payload["response_format"], {"type": "json_object"})
+                    messages = payload["messages"]
+                    self.assertIn(history[0], messages)
+                    self.assertIn(history[1], messages)
+                    self.assertTrue(any(message["message"] in m["content"] for m in messages if m["role"] == "user"))
+                with closing(server.connection()) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM assistant_operations").fetchone()[0], count)
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+
+    def test_assistant_explains_repeated_invalid_replies_without_applying_anything(self):
+        self.add_model()
+        private_text = "private-model-text"
+        with patch.object(server.assistant_service.request, "build_opener") as transport:
+            send = transport.return_value.open
+            send.side_effect = [model_response(private_text), model_response("[]")]
+            code, result = http("POST", "/api/assistant.chat", {"message": "把前面的事安排一下。"})
+        self.assertEqual(code, 400, result)
+        self.assertEqual(send.call_count, 2)
+        self.assertRegex(result["error"], "重发|再发|重新发送|重试")
+        self.assertNotIn("更换", result["error"])
+        self.assertNotIn(private_text, result["error"])
+        with closing(server.connection()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM assistant_operations").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+
+    def test_assistant_does_not_retry_credentials_limits_or_filtered_actions(self):
+        self.add_model()
+        action = json.dumps({"intent": "operation", "action": "task.save", "params": {"title": "须忽略"}})
+        responses = [HTTPError("http://localhost/v1", status, "rejected", {}, None) for status in (400, 401, 429)]
+        responses.append(model_response(action, finish_reason="content_filter"))
+        for response in responses:
+            with self.subTest(response=response), patch.object(server.assistant_service.request, "build_opener") as transport:
+                send = transport.return_value.open
+                send.side_effect = [response]
+                code, result = http("POST", "/api/assistant.chat", {"message": "帮我安排那次复核。"})
+                self.assertEqual(code, 400, result)
+                if isinstance(response, HTTPError):
+                    self.assertIn(str(response.code), result["error"])
+                send.assert_called_once()
+        with closing(server.connection()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM assistant_operations").fetchone()[0], 0)
+
+    def test_assistant_reads_only_visible_parts_of_a_structured_chat_completion(self):
+        self.add_model()
+        parts = [{"type": "thinking", "text": "请考虑以下候选操作……"},
+                 {"type": "reasoning", "text": '{"intent":"query"}'},
+                 {"type": "text", "text": '{"intent":'},
+                 {"type": "output_text", "text": '"clarify",'},
+                 {"text": '"question":"你指哪次复核？"}'}]
+        with patch.object(server.assistant_service.request, "build_opener") as transport:
+            send = transport.return_value.open
+            send.side_effect = [model_response(parts)]
+            reply = self.call("assistant.chat", {"message": "把那次复核再安排一下。"})
+            self.assertEqual((reply["intent"], reply["reply"]), ("clarify", "你指哪次复核？"))
+            send.assert_called_once()
+
+    def test_assistant_falls_back_when_provider_explicitly_rejects_json_mode(self):
+        self.add_model("legacy-" + Path(self.temp.name).name)
+        detail = {"error": {"type": "invalid_request_error", "param": "response_format",
+                            "message": "response_format is not supported by this model"}}
+        unsupported = HTTPError("http://localhost/v1", 400, "Invalid request", {}, io.BytesIO(json.dumps(detail).encode()))
+        with patch.object(server.assistant_service.request, "build_opener") as transport:
+            send = transport.return_value.open
+            clarification = '{"intent":"clarify","question":"哪次复核？"}'
+            send.side_effect = [unsupported, model_response(clarification), model_response(clarification)]
+            request = {"message": "把那次复核往后排。"}
+            reply = self.call("assistant.chat", request)
+            self.assertEqual(reply["reply"], "哪次复核？")
+            strict, fallback = [json.loads(call.args[0].data) for call in send.call_args_list]
+            self.assertEqual(strict["response_format"], {"type": "json_object"})
+            self.assertNotIn("response_format", fallback)
+            self.assertEqual(strict["messages"], fallback["messages"])
+            self.call("assistant.chat", request)
+            self.assertEqual(send.call_count, 3)
+            self.assertNotIn("response_format", json.loads(send.call_args.args[0].data))
+
     def test_confirmed_clarification_returns_entire_hierarchy_in_one_card(self):
         self.add_model()
         question = "给资料交接加个子任务样张校订，把子任务关联到本周计划上。"
@@ -840,6 +961,7 @@ class HttpIntegrationTests(unittest.TestCase):
             self.assertFalse(probe["ok"])
             self.assertIn("超时", probe["message"])
             self.assertEqual(open_request.call_args.kwargs["timeout"], 40)
+            self.assertNotIn("response_format", json.loads(open_request.call_args.args[0].data))
         diagnostics = "\n".join(logs.output)
         for private_value in (private_detail, test_key, url):
             self.assertNotIn(private_value, diagnostics)

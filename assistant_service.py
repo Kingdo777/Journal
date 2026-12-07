@@ -8,6 +8,7 @@ import re
 import socket
 import ssl
 import uuid
+from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from http.client import IncompleteRead
 from pathlib import Path
@@ -188,7 +189,19 @@ class _NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
-def _completion(profile, system, messages, *, timeout=MODEL_RESPONSE_TIMEOUT, require_complete=False):
+class StructuredReplyError(ValueError):
+    """The model answered, but the assistant could not use the structured response."""
+
+
+class _JsonModeUnavailable(Exception):
+    """The endpoint explicitly rejected the optional JSON output setting."""
+
+
+# Endpoints may support chat completions without supporting response_format.
+_prompt_only_models = deque(maxlen=64)
+
+
+def _completion(profile, system, messages, *, timeout=MODEL_RESPONSE_TIMEOUT, require_complete=False, structured=False):
     key = _unlock(profile["secret"])
     url = profile["base_url"]
     endpoint = url if url.endswith("/chat/completions") else url + "/chat/completions"
@@ -197,18 +210,68 @@ def _completion(profile, system, messages, *, timeout=MODEL_RESPONSE_TIMEOUT, re
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
-    req = request.Request(endpoint, data=json.dumps(payload).encode(), headers=headers, method="POST")
     # Local model endpoints should be reachable even on machines with a global HTTP proxy.
     host = parse.urlsplit(endpoint).hostname
     handlers = [_NoRedirect()]
     if host in {"localhost", "127.0.0.1", "::1"}:
         handlers.append(request.ProxyHandler({}))
+    opener = request.build_opener(*handlers)
+    model_key = (endpoint, profile["model"])
+    if structured and model_key not in _prompt_only_models:
+        payload["response_format"] = {"type": "json_object"}
     try:
-        with request.build_opener(*handlers).open(req, timeout=timeout) as response:
-            raw = response.read(2_000_001)
+        raw = _post_completion(opener, endpoint, headers, payload, timeout)
+    except _JsonModeUnavailable:
+        _prompt_only_models.append(model_key)
+        del payload["response_format"]
+        raw = _post_completion(opener, endpoint, headers, payload, timeout)
+
+    if len(raw) > 2_000_000:
+        raise ValueError("模型响应过长，请缩小查询范围")
+    try:
+        choice = json.loads(raw)["choices"][0]
+        message = choice["message"]
+        if not isinstance(message, dict):
+            raise TypeError
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        raise ValueError("服务已连接，但没有返回兼容的聊天结果。请检查模型与接口类型。") from None
+
+    finish = choice.get("finish_reason")
+    if require_complete and finish in ("length", "content_filter"):
+        raise ValueError("模型未返回完整报告，请调整模型配置后重新生成。")
+    content = message.get("content")
+    if isinstance(content, list):
+        blocks = [part for part in content if isinstance(part, dict)]
+        if structured and any(part.get("type") == "refusal" for part in blocks):
+            raise ValueError("模型未处理这条请求，请调整描述后再发送。")
+        content = "".join(part["text"] for part in blocks if part.get("type") in (None, "text", "output_text")
+                          and isinstance(part.get("text"), str))
+    if structured:
+        if finish == "content_filter" or message.get("refusal"):
+            raise ValueError("模型未处理这条请求，请调整描述后再发送。")
+        if finish == "length" or not isinstance(content, str) or not content.strip():
+            raise StructuredReplyError("模型没有返回完整的回答。")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("服务已连接，但没有返回兼容的聊天结果。请检查模型与接口类型。")
+    return content.strip()
+
+
+def _post_completion(opener, endpoint, headers, payload, timeout):
+    req = request.Request(endpoint, data=json.dumps(payload).encode(), headers=headers, method="POST")
+    try:
+        with opener.open(req, timeout=timeout) as response:
+            return response.read(2_000_001)
     except error.HTTPError as exc:
         status = exc.code
-        exc.close()
+        with exc:
+            if "response_format" in payload and status in (400, 422):
+                reason = exc.read(8192).decode("utf-8", errors="replace").lower()
+                format_mentioned = any(field in reason for field in ("response_format", "json_object", "json mode", "json output"))
+                rejected = any(term in reason for term in ("unsupported", "not support", "unknown", "unrecognized",
+                               "unavailable", "not available", "not permitted", "not allowed", "not implemented",
+                               "unexpected", "extra_forbidden", "不支持"))
+                if format_mentioned and rejected:
+                    raise _JsonModeUnavailable from None
         reason = {401: "鉴权失败，请检查 API Key", 403: "没有使用此服务或模型的权限",
                   404: "接口或模型未找到，请检查 Base URL 和模型 ID",
                   429: "服务限流或额度不足，请稍后重试", 502: "模型服务网关异常，请稍后重试",
@@ -235,20 +298,6 @@ def _completion(profile, system, messages, *, timeout=MODEL_RESPONSE_TIMEOUT, re
         raise ValueError(message) from None
     except UnicodeError:
         raise ValueError("模型接口地址或请求头编码无效，请检查连接配置。") from None
-    if len(raw) > 2_000_000:
-        raise ValueError("模型响应过长，请缩小查询范围")
-    try:
-        choice = json.loads(raw)["choices"][0]
-        result = choice["message"]["content"]
-        if isinstance(result, list):
-            result = "".join(str(part.get("text", "")) for part in result if isinstance(part, dict))
-        if not isinstance(result, str) or not result.strip():
-            raise ValueError
-    except (ValueError, TypeError, KeyError, IndexError, UnicodeDecodeError):
-        raise ValueError("服务已连接，但没有返回兼容的聊天结果。请检查模型与接口类型。") from None
-    if require_complete and choice.get("finish_reason") in ("length", "content_filter"):
-        raise ValueError("模型未返回完整报告，请调整模型配置后重新生成。")
-    return result.strip()
 
 
 def _chosen_profile(db, profile_id):
@@ -489,6 +538,48 @@ def _clarification_text(question, ctx):
     return question
 
 
+def _structured_object(text, capture):
+    text = text.lstrip("\ufeff").strip()
+    # Some compatible models emit their reasoning inline before the final answer.
+    # Only strip a closed leading reasoning block. Never extract a command from prose.
+    if text.startswith("<think>"):
+        _, closed, answer = text.partition("</think>")
+        if closed:
+            text = answer.strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = text[3:-3].strip()
+        if text[:4].lower() == "json":
+            text = text[4:].lstrip()
+    try:
+        result = json.loads(text)
+    except (ValueError, RecursionError):
+        raise StructuredReplyError("回答不是单个完整的 JSON 对象。") from None
+    if not isinstance(result, dict):
+        raise StructuredReplyError("回答中缺少操作对象。")
+    if capture and isinstance(result.get("drafts"), list):
+        return result
+    intent = result.get("intent")
+    if intent not in ("query", "draft", "status", "operation", "navigate", "help", "clarify", "out_of_scope"):
+        raise StructuredReplyError("回答中缺少可识别的意图。")
+    if intent == "draft" and not isinstance(result.get("drafts"), list):
+        raise StructuredReplyError("草稿列表不完整。")
+    return result
+
+
+def _structured_completion(profile, system, messages, *, capture):
+    # Repeat inference with the original context. No preview or write happens in this loop.
+    for attempt in range(2):
+        try:
+            raw = _completion(profile, system, messages, structured=True)
+            return _structured_object(raw, capture)
+        except StructuredReplyError as exc:
+            if attempt:
+                logging.warning("Structured model reply rejected after retry (%s)", exc)
+                raise StructuredReplyError("模型连续两次没有给出可用的答复，请重新发送这条消息。") from None
+            system += ("\n请重新回答原请求。只返回一个完整的 JSON 对象，从 { 开始，到 } 结束。"
+                       "不要输出思考过程、示例、解释或代码围栏。")
+
+
 def _model_message(profile, message, ctx, prefs, history, capture=False, interactive=False, repair_child_plan=False):
     state = {"工作日期": ctx["day"], "当前任务": ctx.get("task_id", ""),
              "任务": _slim(ctx["tasks"], ("id", "title", "kind", "status", "parent_id", "due", "pinned")),
@@ -538,14 +629,7 @@ def _model_message(profile, message, ctx, prefs, history, capture=False, interac
             if isinstance(item, dict) and item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str):
                 msgs.append({"role": item["role"], "content": item["content"][:1200]})
     msgs.append({"role": "user", "content": json.dumps({"工作记录上下文": state, "输入": message}, ensure_ascii=False)})
-    raw = _completion(profile, system, msgs)
-    stripped = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw, flags=re.I).strip()
-    try:
-        result = json.loads(stripped)
-        if not isinstance(result, dict):
-            raise ValueError
-    except ValueError:
-        raise ValueError("模型未返回可校验的结构化草稿。可重新试运行或更换支持 JSON 的模型。") from None
+    result = _structured_completion(profile, system, msgs, capture=capture)
     if not capture and result.get("intent") == "out_of_scope":
         return _response("model", "out_of_scope", intents.SCOPE_REPLY)
     if not capture and result.get("intent") == "clarify":

@@ -78,6 +78,22 @@ class OfficeConversationTests(unittest.TestCase):
             unrelated = self.send(4, "给我讲个笑话", session="bob")
         self.assertIn("工作手记", unrelated)
 
+    def test_model_format_failure_keeps_pending_confirmation_and_last_valid_context(self):
+        self.configure_model()
+        self.send(1, '操作 task.save {"title":"复核合同"}')
+        state = "SELECT history,pending FROM office_bot_sessions"
+        before = tuple(self.db.execute(state).fetchone())
+        error = assistant_service.StructuredReplyError("暂时无法整理这条消息。")
+        with patch.object(assistant_service, "dispatch", side_effect=error) as dispatch:
+            note = self.send(2, "补充说明一下")
+            self.assertIn("上一次的操作预览仍待确认", note)
+            self.assertEqual(self.send(2, "补充说明一下"), note)
+            dispatch.assert_called_once()
+        self.assertEqual(tuple(self.db.execute(state).fetchone()), before)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+        self.assertIn("已创建任务「复核合同」", self.send(3, "确认"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 1)
+
     def test_multiple_progress_drafts_require_confirmation_and_commit_together(self):
         self.configure_model()
         task = domain.command(self.db, "task.save", {"title": "校验接口"})["id"]

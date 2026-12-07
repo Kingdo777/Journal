@@ -103,17 +103,26 @@ def respond(db, binding, session_id, text, message_id):
         raise ValueError("工作助手消息顺序有误。")
     pending = json.loads(row["pending"]) if row else {}
     history = json.loads(row["history"]) if row else []
+    record_turn = True
     try:
         if not db.execute("SELECT chat_profile FROM assistant_prefs WHERE id=1").fetchone()[0]:
             reply, next_pending, references = "模型不可用，请先添加模型。", {}, []
         else:
             reply, next_pending, references = _reply(db, text, history, pending)
+    except assistant_service.StructuredReplyError as error:
+        # Cache the delivery receipt below without replacing the last usable conversation turn.
+        reply, next_pending, record_turn = str(error), pending, False
+        if pending.get("tokens"):
+            reply += " 上一次的操作预览仍待确认。"
+        elif pending.get("choices"):
+            reply += " 上一次列出的选项仍然有效。"
     except ValueError as error:
         reply, next_pending, references = str(error), {}, []
-    turn = {"role": "assistant", "content": reply[:1200]}
-    if references:
-        turn["references"] = references
-    history = [*history[-8:], {"role": "user", "content": text[:1200]}, turn]
+    if record_turn:
+        turn = {"role": "assistant", "content": reply[:1200]}
+        if references:
+            turn["references"] = references
+        history = [*history[-8:], {"role": "user", "content": text[:1200]}, turn]
     with db:
         if pending != next_pending:
             # Text confirmations address the most recent card. Retire superseded
