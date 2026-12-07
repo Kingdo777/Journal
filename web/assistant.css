@@ -3,9 +3,9 @@
 .wa-settings{max-width:1120px;margin:0 auto}
 .wa-page-head h1{font-size:clamp(23px,2.5vw,30px);font-weight:650;line-height:1.24;letter-spacing:-.045em;margin:0 0 24px}
 .wa-tabs,.wa-assistant-tabs{display:flex;align-items:center;gap:24px;border-bottom:1px solid var(--wa-line)}
-.wa-tabs button,.wa-assistant-tabs button,.wa-link{font:inherit;color:var(--wa-sub);background:none;border:0;cursor:pointer}
-.wa-tabs button,.wa-assistant-tabs button{display:inline-flex;align-items:center;gap:6px;border-bottom:2px solid transparent;border-radius:0;margin:0 0 -1px;padding:0 0 12px;font-size:13px;font-weight:550}
-.wa-tabs button.active,.wa-assistant-tabs button.active{color:var(--wa-green);border-bottom-color:var(--wa-green)}
+.wa-tabs a,.wa-assistant-tabs button,.wa-link{font:inherit;color:var(--wa-sub);background:none;border:0;cursor:pointer}
+.wa-tabs a,.wa-assistant-tabs button{display:inline-flex;align-items:center;gap:6px;border-bottom:2px solid transparent;border-radius:0;margin:0 0 -1px;padding:0 0 12px;font-size:13px;font-weight:550;text-decoration:none}
+.wa-tabs a[aria-current=page],.wa-assistant-tabs button.active{color:var(--wa-green);border-bottom-color:var(--wa-green)}
 .wa-settings-body{padding-top:24px}
 .wa-updates{margin:-12px 0 20px}
 .wa-update-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
@@ -37,6 +37,7 @@
 .wa-toggle input{accent-color:var(--wa-green)}
 .wa-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .wa-form>.wa-actions{justify-content:flex-end}
+.wa-copy-callback{margin-top:14px}
 .wa-output{display:block;margin:0;font-size:12px;line-height:1.55}
 .wa-output:empty{display:none}
 .wa-output[data-ok=true]{color:#166948}.wa-output[data-ok=false],.wa-error{color:#a83830}

@@ -54,6 +54,10 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 
 ## 助手对话与操作卡
 
+办公平台通过「设置 → 办公机器人」接入。配置页使用 `office.settings` 获取 `url, app_id, has_token, callback_path, lan_host, delivery_error`，使用 `office.save` 保存 `url, app_id, token`。相同连接可省略 Token 以继续使用已保存的凭据。更换服务或 APP ID 后，旧回调地址失效。
+
+办公平台向生成的 `POST /api/office/callback/<随机密钥>` 发送 JSON 对象，字段为非空字符串 `sessionId` 和 `text`。HTTP 200 与 `{"ok":true}` 表示消息已入队。工作手记向配置的服务 URL 拼接 `/v1/messages`，以 `POST` 发送 JSON 对象 `{"sessionId":"原会话标识","text":"回复内容","format":"markdown"}`。认证信息放在 `x-app-id` 和 `x-app-token` 两个请求头中。同一会话内按收到顺序处理消息，并沿用文字确认流程。
+
 | HTTP 动作 | 请求字段 | 行为 |
 | --- | --- | --- |
 | `assistant.chat` | `message`，可选 `profile_id, day, view_day, task_id, entry_id, history, attachments`。`history` 每项含 `role, content`，助手清单消息可附原回复的 `references`。`attachments` 使用本次上传返回的文件引用，只交给本机服务。 | `profile_id` 可指定本条消息使用的已配置连接，省略则采用当前连接。返回 `reply`，可带查询结果、进展草稿、操作预览或应用内导航。写入仍需确认。 |

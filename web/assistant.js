@@ -22,7 +22,7 @@ function key() {
   return globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(36).slice(2);
 }
 export const showCodexCollection = false;
-const settingsUI = {tab:'models', profile:null};
+const settingsUI = {profile:null};
 const archiveKey = 'worklog.assistant.history.v1';
 const threadKey = 'personal|workspace';
 const missingModelReply = '模型不可用，请先添加模型。';
@@ -101,6 +101,88 @@ function prefsHTML(ctx) {
     '<form data-wa-form="preferences" class="wa-form">'+formField('写作偏好','<textarea name="preferences" rows="5" placeholder="例如：先写成果，保留项目名称与数量，每条进展一句话。">'+escape(s.preferences)+'</textarea>')+
     '<div class="wa-actions"><button class="btn" type="button" data-wa="reset-prefs">恢复默认偏好</button><button class="btn primary" type="submit">保存偏好</button></div></form>'+
     '<details class="wa-prompt"><summary>查看内置系统提示词 <span>'+escape(s.prompt_version||'')+'</span></summary><pre>'+escape(s.prompt||'')+'</pre></details></section>';
+}
+const localHostPattern=/^(?:localhost|127\.[\d.]+|\[::1\]|0\.0\.0\.0)$/i;
+function officeCallbackURL(path, lanHost) {
+  if (!path) return '';
+  const url = new URL('.', document.baseURI);
+  if (lanHost && localHostPattern.test(url.hostname)) url.hostname = lanHost;
+  url.pathname += path.replace(/^\/+/, '');
+  return url.href;
+}
+function officeBotHTML(config) {
+  const callback = officeCallbackURL(config.callback_path, config.lan_host);
+  const reachability=localHostPattern.test(location.hostname)&&(!config.lan_host||localHostPattern.test(config.lan_host))
+    ?'当前是本机地址，请用办公软件能访问的 IP 或域名打开本页，再复制地址。'
+    :'将此地址填入办公软件的消息回调设置。公网平台需要可从公网访问的地址。';
+  return '<div class="wa-settings-pair"><section class="wa-card">'+sectionTitle('chat','机器人连接')+
+    '<form class="wa-form" data-office-config>'+
+    formField('服务地址（URL）','<input name="url" type="url" required spellcheck="false" placeholder="https://office.example.com" value="'+escape(config.url)+'">','填写办公软件提供的服务根地址。')+
+    formField('APP ID','<input name="app_id" required spellcheck="false" value="'+escape(config.app_id)+'">')+
+    formField('Token','<input name="token" type="password" autocomplete="new-password" spellcheck="false"'+
+      (config.has_token?' placeholder="已保存，留空沿用"':' required')+'>',
+      '更换服务地址或 APP ID 时，请重新输入 Token，保存后复制新的回调地址。')+
+    '<div class="wa-actions"><button class="btn primary" type="submit">保存配置</button></div>'+
+    '<output class="wa-output" data-office-delivery data-ok="false" aria-live="polite">'+escape(config.delivery_error)+'</output></form></section>'+
+    '<section class="wa-card">'+sectionTitle('server','消息回调')+
+    formField('Callback URL','<input data-office-callback readonly spellcheck="false" placeholder="保存配置后生成" value="'+escape(callback)+'">',
+      reachability+' Windows 桌面版运行时监听 TCP 3002。防火墙可仅放行办公平台的来源地址。')+
+    '<div class="wa-actions wa-copy-callback"><button class="btn" type="button" data-office-copy'+(callback?'':' disabled')+'>复制地址</button></div></section></div>';
+}
+async function bindOfficeBot(panel, ctx) {
+  let config;
+  try {
+    config=await ctx.api('office.settings');
+  } catch(error) {
+    if(!panel.isConnected)return;
+    panel.innerHTML='<p class="wa-error" role="alert">'+escape(error.message)+'</p><button class="btn" type="button">重新读取</button>';
+    panel.querySelector('button').onclick=()=>bindOfficeBot(panel,ctx);
+    return;
+  }
+  if(!panel.isConnected)return;
+  panel.innerHTML=officeBotHTML(config);
+  const form=panel.querySelector('[data-office-config]');
+  const {url,app_id,token}=form.elements;
+  const callback=panel.querySelector('[data-office-callback]');
+  const copy=panel.querySelector('[data-office-copy]');
+  function updateConnectionFields(){
+    const sameConnection=url.value.trim().replace(/\/+$/,'')===(config.url||'').replace(/\/+$/,'') && app_id.value.trim()===(config.app_id||'');
+    token.required=!config.has_token||!sameConnection;
+    token.placeholder=token.required?'':'已保存，留空沿用';
+    callback.value=sameConnection?officeCallbackURL(config.callback_path,config.lan_host):'';
+    copy.disabled=!callback.value;
+  }
+  form.oninput=updateConnectionFields;
+  copy.onclick=async()=>{
+    try {
+      await navigator.clipboard.writeText(callback.value);
+    } catch {
+      callback.focus();
+      callback.select();
+      let copied=false;
+      try{copied=document.execCommand('copy');}catch{}
+      if(!copied){ctx.toast('已选中回调地址，请手动复制');return;}
+    }
+    ctx.toast('已复制回调地址');
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const payload={url:url.value.trim(),app_id:app_id.value.trim()};
+    if(token.value)payload.token=token.value;
+    for(const control of form.elements)control.disabled=true;
+    try{
+      const saved=await ctx.api('office.save',payload);
+      if(!panel.isConnected)return;
+      config=saved;
+      url.defaultValue=url.value=saved.url;
+      app_id.defaultValue=app_id.value=saved.app_id;
+      token.value='';
+      updateConnectionFields();
+      form.querySelector('[data-office-delivery]').textContent=saved.delivery_error||'';
+      ctx.toast('机器人配置已保存');
+    }catch(error){if(panel.isConnected)errorNote(ctx,error);}
+    finally{for(const control of form.elements)control.disabled=false;}
+  };
 }
 function collectorHTML(ctx) {
   const c=ctx.state.collector||{};
@@ -663,7 +745,7 @@ function bindPage(el,a) {
         a.opts={};a.prompt='';saveComposer(a);paint(a);return;
       }
       if(b.hasAttribute('data-choose-attachment')){el.querySelector('.wa-composer input[type=file]')?.click();return;}
-      if(b.dataset.drawer==='settings'){settingsUI.tab='collector';a.ctx.go('settings');return;}
+      if(b.dataset.drawer==='settings'){a.ctx.go('settings',{focus:'collector'});return;}
       if(b.hasAttribute('data-pick-files')){b.form.elements.files.click();return;}
       if(b.hasAttribute('data-remove-file')){
         a.pendingFiles.splice(Number(b.dataset.removeFile),1);
@@ -844,18 +926,19 @@ export function bindAssistant() {
   }
 }
 export function renderSettings(ctx) {
-  if(!ctx.settingsFocusApplied&&(ctx.focus==='models'||ctx.focus==='preferences')){
-    settingsUI.tab=ctx.focus;ctx.settingsFocusApplied=true;
-  }
-  const tabs=[['models','模型连接'],['preferences','助手提示词']];
+  const tabs=[['models','模型连接'],['preferences','助手提示词'],['office-bot','办公机器人']];
   if(showCodexCollection)tabs.push(['collector','Codex 取材']);
+  const current=tabs.some(([id])=>id===ctx.focus)?ctx.focus:'models';
+  const body=current==='office-bot'?'<div data-office-settings><p class="wa-note">正在读取机器人配置…</p></div>':
+    ({models:modelsHTML,preferences:prefsHTML,collector:collectorHTML}[current])(ctx);
   return '<div class="wa-settings" id="wa-settings"><header class="wa-page-head"><h1>设置</h1>'+
     '<div class="wa-updates" data-update-controls hidden><div class="wa-update-summary"><p data-update-status role="status"></p>'+
     '<div class="wa-update-actions"><button type="button" class="btn" data-check-update>检查更新</button>'+
     '<a class="wa-link" href="https://github.com/Kingdo777/Journal/releases" target="_blank" rel="noopener noreferrer">版本记录</a></div></div></div></header>'+
     '<nav class="wa-tabs" aria-label="设置分类">'+
-    tabs.map(([id,label])=>'<button type="button" data-wa-tab="'+id+'" class="'+(settingsUI.tab===id?'active':'')+'">'+label+'</button>').join('')+
-    '</nav><div class="wa-settings-body">'+({models:modelsHTML,preferences:prefsHTML,collector:collectorHTML}[settingsUI.tab])(ctx)+'</div></div>';
+    tabs.map(([id,label])=>'<a href="'+escape(ctx.nav('settings',{focus:id}))+'"'+
+      (current===id?' aria-current="page"':'')+'>'+label+'</a>').join('')+
+    '</nav><div class="wa-settings-body">'+body+'</div></div>';
 }
 function errorNote(ctx, error) {
   ctx.toast(error?.message || String(error || '操作失败'));
@@ -875,10 +958,11 @@ export function bindSettings(ctx) {
   if (!root || root.dataset.bound) return;
   root.dataset.bound='1';
   bindUpdateControls(root.querySelector('[data-update-controls]'), ctx);
+  const bot=root.querySelector('[data-office-settings]');
+  if(bot)void bindOfficeBot(bot,ctx);
   root.addEventListener('click',async e=>{
     const b=e.target.closest('button');
     if(!b) return;
-    if (b.dataset.waTab) {settingsUI.tab=b.dataset.waTab;rerenderSettings(ctx);return;}
     if (b.dataset.profile) {settingsUI.profile=b.dataset.profile;rerenderSettings(ctx);return;}
     if(b.dataset.wa==='reset-prefs') {
       const field=b.form.elements.preferences; field.value=''; field.focus(); return;

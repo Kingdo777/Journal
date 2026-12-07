@@ -65,6 +65,20 @@ py -3 build_windows.py release/WorkJournal-Windows-x64-lite.zip --system-webview
 
 每次推送到 `main` 后，GitHub Actions 会在 Windows 上测试并构建发行包。每个通过测试的版本都会在 Release 中发布变更说明、轻量版和 `WorkJournal-app-update.zip`。轻量版和已安装的旧离线版共用这个更新包。客户端核对 GitHub 发布的 SHA-256 后，将桌面程序、服务端和网页资源安装到 `.journal-updates`，复用现有的 Python 和 WebView2。[所有版本](https://github.com/Kingdo777/Journal/releases)
 
+## 办公机器人
+
+在「设置 → 办公机器人」填写办公平台的服务 URL、APP ID 和 Token。保存后，将页面上的 **Callback URL** 复制到办公平台的消息回调设置。工作助手沿用「模型连接」中选中的模型。更换服务 URL 或 APP ID 时需重新填写 Token，并在平台上替换回调地址。
+
+Windows 桌面版运行期间，工作手记监听 `0.0.0.0:3002`。从本机打开设置时，回调地址优先使用本机的局域网 IP。办公平台须能访问该地址，Windows 防火墙可仅对办公平台的来源 IP 放行 TCP 3002。若办公平台在公网，可用 HTTPS 反向代理仅转发生成的回调路径，再到办公平台的回调设置中填写对应的公网 URL。回调地址含随机密钥，请仅提供给办公平台。
+
+平台以 `Content-Type: application/json` 向回调地址发送 `POST`，例如：
+
+```json
+{"sessionId":"office-room-42","text":"本周有哪些计划？"}
+```
+
+消息入库后，回调立即返回 HTTP 200 和 `{"ok":true}`。助手随后向服务 URL 下的 `/v1/messages` 发起 `POST`，请求头为 `x-app-id` 和 `x-app-token`，JSON 正文包含原始 `sessionId`、回复 `text` 和 `"format":"markdown"`。同一会话可以继续追问。新增任务、登记进展等操作先发回预览，回复「确认」后执行，也可以回复「取消」。回发失败会重试已生成的答复，连接设置页会显示最近的投递错误。
+
 ## 开始使用
 
 可选择的工作日期为 2025 年 1 月 1 日至 2036 年 12 月 31 日。任务筛选和报告日历提供全部 12 个年份，没有记录的年份也可查看。日历已收录中国大陆 2025 至 2027 年的全国放假调休安排。后续年份先标注法定节日当天，调休日期会在收录该年度通知后显示。

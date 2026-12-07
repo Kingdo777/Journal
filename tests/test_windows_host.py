@@ -1,6 +1,7 @@
 """Exercise the portable Windows launchers with real processes and a temporary journal."""
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -163,6 +164,59 @@ class WindowsHostTests(unittest.TestCase):
                     self.assertEqual(json.load(response)["app"], "work-journal")
                 close("desktop" if first == "website" else "website")
                 self.assert_released()
+
+    def test_desktop_office_callback_works_through_its_lan_address(self):
+        delivered = Queue()
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                delivered.put((self.path, self.headers["x-app-id"], self.headers["x-app-token"], body))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        office = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+        self.addCleanup(office.server_close)
+        Thread(target=office.serve_forever, args=(.03,), daemon=True).start()
+        self.addCleanup(office.shutdown)
+        desktop, ready = self.launch("desktop", self.data)
+        self.assertEqual(ready, "READY " + self.url)
+        http = build_opener(ProxyHandler({}))
+
+        def post(url, body):
+            request = Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            with http.open(request, timeout=5) as response:
+                return json.load(response)
+
+        config = post(self.url + "api/office.save", {"url": f"http://127.0.0.1:{office.server_port}",
+                                                    "app_id": "office-e2e", "token": "isolated-token"})
+        if not config["lan_host"]:
+            try:
+                ipv4 = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+            except socket.gaierror:
+                ipv4 = []
+            if any(not ip_address(item[4][0]).is_loopback for item in ipv4):
+                self.fail("desktop has a network interface but did not offer a LAN callback address")
+            self.skipTest("Windows has no non-loopback IPv4 address for the office callback")
+        address = ip_address(config["lan_host"])
+        self.assertEqual(address.version, 4)
+        self.assertFalse(address.is_loopback)
+        callback = f"http://{address}:{self.port}" + config["callback_path"]
+        session = "desktop-room:验收/002"
+        self.assertEqual(post(callback, {"sessionId": session, "text": "本周有哪些计划"}), {"ok": True})
+        try:
+            path, app_id, token, reply = delivered.get(timeout=10)
+        except Empty:
+            self.fail("the Windows background worker did not send a reply to the office gateway")
+        self.assertEqual((path, app_id, token), ("/v1/messages", "office-e2e", "isolated-token"))
+        self.assertEqual((reply["format"], reply["sessionId"]), ("markdown", session))
+        self.assertIn("模型不可用", reply["text"])
+        desktop.stdin.close()
+        self.assertEqual(desktop.wait(timeout=10), 0)
+        self.assert_released()
 
     def test_conflicts_do_not_attach_to_or_disrupt_other_windows(self):
         with exclusive_socket(self.port) as foreign:

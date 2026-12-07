@@ -29,6 +29,7 @@ import assistant_service
 import collector
 import domain
 import journal_calendar
+import office_bot
 import reports
 
 
@@ -76,7 +77,7 @@ def connection():
                 db.execute("PRAGMA journal_mode=WAL")
                 with db:
                     db.execute("CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, body BLOB NOT NULL)")
-                    for module in (domain, reports, assistant_service, collector):
+                    for module in (domain, reports, assistant_service, collector, office_bot):
                         module.init(db)
                 INITIALIZED.add(path)
         return db
@@ -98,6 +99,10 @@ def state(db, day, include_plan_calendar=False):
 
 
 def dispatch(db, action, data):
+    if action == "office.settings":
+        return office_bot.settings(db)
+    if action == "office.save":
+        return office_bot.save(db, data)
     if action == "state":
         day = data.get("day") or min(max(domain._today(), domain.FIRST_DAY), domain.LAST_DAY).isoformat()
         return state(db, day, include_plan_calendar=data.get("include_plan_calendar") is True)
@@ -222,12 +227,30 @@ class Request(BaseHTTPRequestHandler):
         kind = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml"}.get(target.suffix, "application/octet-stream")
         self.respond(200, target.read_bytes(), kind + ("; charset=utf-8" if kind.startswith("text/") else ""))
 
+    def office_callback(self, key):
+        # A platform or reverse proxy need only expose this capability URL.
+        # Its Host and Origin are independent of the browser used to configure it.
+        with closing(connection()) as db:
+            if not office_bot.authorized(db, key):
+                return self.respond(404, {"error": "回调地址无效"})
+            if self.headers.get_content_type() != "application/json":
+                return self.respond(415, {"error": "回调须使用 application/json"})
+            payload = json.loads(self.get_body(320 * 1024))
+            if not office_bot.enqueue(db, key, payload):
+                return self.respond(404, {"error": "回调地址无效"})
+        wake = getattr(self.server, "office_messages_ready", None)
+        if wake is not None:
+            wake.set()
+        return self.respond(200, {"ok": True})
+
     def do_POST(self):
         try:
+            parts = urlsplit(self.path)
+            if parts.path.startswith(office_bot.CALLBACK_PREFIX):
+                return self.office_callback(parts.path[len(office_bot.CALLBACK_PREFIX):])
             origins = self.headers.get_all("Origin", [])
             if not self.valid_host() or (origins and origins != ["http://" + self.headers["Host"]]):
                 return self.respond(403, {"error": "请从工作手记服务器同源访问"})
-            parts = urlsplit(self.path)
             if not parts.path.startswith("/api/"):
                 return self.respond(404, {"error": "接口不存在"})
             # A stale example tab must not write to the journal after an upgrade.
@@ -253,6 +276,8 @@ class Request(BaseHTTPRequestHandler):
                     raise ValueError("请求格式无效")
                 result = dispatch(db, parts.path[5:], data)
                 db.commit()
+            if parts.path == "/api/office.save" and hasattr(self.server, "office_messages_ready"):
+                self.server.office_messages_ready.set()
             self.respond(200, result)
         except (ValueError, TypeError, KeyError, sqlite3.IntegrityError) as error:
             self.respond(400, {"error": str(error)})
@@ -292,11 +317,17 @@ def running_server():
         raise SystemExit(f"数据库无法读写：{DATA}（{error}）") from error
     stop = Event()
     Thread(target=run_scheduler, args=(stop,), daemon=True).start()
+    wake = server.office_messages_ready = Event()
+    worker = Thread(target=office_bot.run, args=(connection, stop, wake), daemon=True)
+    worker.start()
     try:
         yield server
     finally:
         stop.set()
+        wake.set()
         server.server_close()
+        # The accepted turn can include a confirmed write; finish it before changing builds.
+        worker.join()
 
 
 def main(website_launcher=None):
