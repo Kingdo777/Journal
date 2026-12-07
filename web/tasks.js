@@ -673,7 +673,9 @@ export function bindTasks(ctx) {
     pendingStatuses.set(task.id,next);
     control.disabled=true;
     try{
-      const calendarChanged=task.kind==='recurring' && task.auto_plan && (task.status==='active')!==(next==='active');
+      const thisWeek=monday(ctx.today);
+      const hasSchedule=task.auto_plan || ctx.state.plans.some(plan=>plan.task_id===task.id && plan.week===thisWeek);
+      const calendarChanged=hasSchedule && (task.status==='active')!==(next==='active');
       const payload={id:task.id,status:next,expected_updated_at:task.updated_at};
       if(calendarChanged)payload.calendar_day=ctx.day;
       const saved=await ctx.api('task.status',payload);

@@ -189,6 +189,45 @@ class HttpIntegrationTests(unittest.TestCase):
         # Invalid calendar input rolls back the write, so the previous version can still be used.
         self.assertEqual(set(self.call("task.status", change("paused"))), {"id", "updated_at"})
 
+    def test_next_week_carry_is_visible_in_library_and_preview_can_record_progress(self):
+        clock = self.enterContext(patch.object(server.domain, "_today", return_value=date(2026, 12, 6)))
+        task = self.call("task.save", {"title": "发布验收"})["id"]
+        self.call("plan.save", {"task_id": task})
+        self.call("task.save", {"title": "隔周巡检", "kind": "recurring", "auto_plan": True,
+                                "anchor": "2026-12-06", "repeat_days": 14})
+        week = "2026-12-07"
+        state = self.call("state", {"day": week, "include_plan_calendar": True})
+        preview, = [p for p in state["plans"] if p["week"] == week]
+        self.assertEqual(preview["task_id"], task)
+        self.assertIn(week, state["projected_plan_weeks"][task])
+        self.assertNotIn("2026-12-14", state["projected_plan_weeks"][task])
+        with closing(server.connection()) as db:
+            self.assertIsNone(db.execute("SELECT id FROM plans WHERE week=?", (week,)).fetchone())
+        entry = {"plan_id": preview["id"], "day": week, "title": "联调通过", "client_token": "entry-once"}
+        receipt = self.call("entry.save", entry)
+        self.assertEqual(self.call("entry.save", entry), receipt)
+        select = {"week": week, "task_id": task, "client_token": "plan-once"}
+        self.assertEqual(self.call("plan.save", select)["id"], preview["id"])
+        self.assertEqual(self.call("plan.save", select)["id"], preview["id"])
+        clock.return_value = date(2026, 12, 7)
+        arrived = self.call("state", {})
+        self.assertEqual([p["id"] for p in arrived["plans"] if p["week"] == week], [preview["id"]])
+        self.assertEqual([e["plan_id"] for e in arrived["entries"]], [preview["id"]])
+
+    def test_carried_plan_confirmation_survives_sunday_to_monday(self):
+        clock = self.enterContext(patch.object(server.domain, "_today", return_value=date(2026, 12, 6)))
+        self.add_model()
+        task = self.call("task.save", {"title": "发布验收"})["id"]
+        self.call("plan.save", {"task_id": task})
+        monday = "2026-12-07"
+        plans = self.call("state", {"day": monday})["plans"]
+        preview, = [p for p in plans if p["week"] == monday]
+        params = {"task_id": task, "plan_id": preview["id"], "day": monday, "title": "核对清单"}
+        card = self.call("assistant.chat", {"message": "操作 work.record " + json.dumps(params)})["operation"]
+        clock.return_value = date(2026, 12, 7)
+        result = self.call("assistant.execute", {"token": card["token"]})["result"]
+        self.assertEqual(result["plan_id"], preview["id"])
+
     def test_lan_page_and_same_origin_api(self):
         interface = "192.168.1.27"
         host = f"{interface}:3002"

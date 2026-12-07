@@ -351,6 +351,9 @@ def _read(db, action, p):
 
 def _snapshot(db, action, p):
     """Identify the exact rows in the preview; never fetch attachment bytes or model secrets."""
+    if action in ("work.record", "entry.save", "plan.save", "collector.confirm", "collector.update"):
+        # A Sunday confirmation card may refer to a preview that is due to be saved this Monday.
+        domain._sync_carry(db)
     if action == "day.mark":
         old = db.execute("SELECT kind FROM day_marks WHERE day=?", (p["day"],)).fetchone()
         return {"mark": old[0] if old else None}
@@ -375,7 +378,7 @@ def _snapshot(db, action, p):
     if action in ("entry.save", "collector.confirm") and p.get("task_id") and not p.get("plan_id"):
         day = p.get("day") or refs.get("id", {}).get("day")
         week = domain._monday(domain.work_date(day, "工作日期")).isoformat()
-        refs["membership"] = domain._find_membership(db, refs["task_id"], week)
+        refs["membership"] = domain._find_membership(db, refs["task_id"], week, preview_week=week)
     if action == "plan.save" and "new_task" in p:
         # A newly created parent has no children yet. Watch its destination
         # for a conflicting name, exactly as for a child of an existing parent.

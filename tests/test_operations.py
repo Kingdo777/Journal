@@ -217,6 +217,12 @@ class OperationTests(unittest.TestCase):
         scoped = ask("本周有哪些计划", task_id=tasks["质量巡检"])["reply"]
         self.assertIn("质量巡检", scoped)
         self.assertNotIn("整理评审材料", scoped)
+        upcoming = domain.command(self.db, "task.save", {"title":"下期交付"})["id"]
+        domain.command(self.db, "plan.save", {"task_id":upcoming, "week":"2026-12-07"})
+        for question in ("下周有哪些计划", "查看下一周的周计划"):
+            reply = ask(question)
+            self.assertIn("下期交付", reply["reply"])
+            self.assertEqual({r["week"] for r in reply["references"]}, {"2026-12-07"})
         with patch.object(assistant_service, "_completion", return_value='{"intent":"out_of_scope"}'):
             self.assertEqual(ask("本周有哪些旅游计划？")["intent"], "out_of_scope")
 

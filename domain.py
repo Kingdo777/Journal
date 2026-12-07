@@ -40,6 +40,8 @@ def _init_schema(db):
             is_key INTEGER NOT NULL DEFAULT 0 CHECK(is_key IN (0,1)))""",
         """CREATE TABLE IF NOT EXISTS plan_requests (
             token TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id))""",
+        """CREATE TABLE IF NOT EXISTS plan_rollover (
+            id INTEGER PRIMARY KEY CHECK(id=1), week TEXT NOT NULL)""",
         """CREATE TABLE IF NOT EXISTS entry_requests (
             token TEXT PRIMARY KEY, entry_id TEXT NOT NULL REFERENCES entries(id))""",
         """CREATE TABLE IF NOT EXISTS day_marks (
@@ -322,6 +324,42 @@ def _cycle_lineage(task_id, occurrence):
     return f"r:{task_id}:{occurrence}"
 
 
+def _carry_plans(db, monday, task_id=None):
+    """Carry active memberships from exactly the preceding week into unoccupied slots."""
+    week = _iso(monday)
+    previous = _iso(monday - timedelta(weeks=1))
+    sql = """SELECT t.id,t.title,t.due,t.updated_at FROM plans p JOIN tasks t ON t.id=p.task_id
+             WHERE p.week=? AND p.origin!='recurring' AND p.occurrence IS NULL
+               AND t.status='active' AND t.auto_plan=0
+               AND NOT EXISTS (SELECT 1 FROM plans dest WHERE dest.task_id=t.id AND dest.week=?)"""
+    args = [previous, week]
+    if task_id is not None:
+        sql += " AND t.id=?"
+        args.append(task_id)
+    for task in db.execute(sql + " GROUP BY t.id ORDER BY min(p.rowid)", args):
+        ident = task["id"]
+        yield dict(id=_plan_id(week, ident), task_id=ident, week=week, title=task["title"],
+                   due=task["due"], status="active", origin="carried", occurrence=None,
+                   lineage=ident, updated_at=task["updated_at"])
+
+
+def _sync_carry(db):
+    current = _monday(min(_today(), LAST_DAY))
+    if current < _monday(FIRST_DAY):
+        return
+    row = db.execute("SELECT week FROM plan_rollover WHERE id=1").fetchone()
+    if row and row[0] >= _iso(current):
+        return
+    # On upgrade, start with this week's transition. Existing historical plans stay intact.
+    monday = _date(row[0]) + timedelta(weeks=1) if row else current
+    while monday <= current:
+        for plan in _carry_plans(db, monday):
+            _write(db, "plans", plan)
+        monday += timedelta(weeks=1)
+    db.execute("""INSERT INTO plan_rollover(id,week) VALUES(1,?)
+                  ON CONFLICT(id) DO UPDATE SET week=excluded.week""", (_iso(current),))
+
+
 def _scheduled_ranges(db, start, end, task_id=None):
     """Yield each enabled recurrence window and its matching date ordinals."""
     start = max(start or FIRST_DAY, FIRST_DAY)
@@ -358,6 +396,10 @@ def projected_plan_weeks(db, task_id=None):
             occurrences = range(first_week.toordinal(), occurrences[-1] + 1, 7)
         weeks = by_task.setdefault(row["task_id"], set())
         weeks.update(_monday(date.fromordinal(ordinal)).isoformat() for ordinal in occurrences)
+    next_week = _monday(_today()) + timedelta(weeks=1)
+    if _monday(FIRST_DAY) <= next_week <= LAST_DAY:
+        for plan in _carry_plans(db, next_week, task_id):
+            by_task.setdefault(plan["task_id"], set()).add(plan["week"])
     return {task_id: sorted(weeks) for task_id, weeks in by_task.items()}
 
 
@@ -374,7 +416,7 @@ def _scheduled(db, start, end, task_id=None):
 
 
 def _sync(db, task_id=None, start=None, end=None):
-    """Materialize scheduled occurrences when they arrive, leaving manual plans week-specific."""
+    """Materialize recurring occurrences through today."""
     today = _today()
     until = min(end, today) if end else today
     if start and start > until:
@@ -390,9 +432,10 @@ def _sync_week(db, task_id, week):
 
 
 def _projection(db, week, task_id=None):
-    """Preview opted-in recurring tasks for the selected week."""
+    """Preview scheduled occurrences and next week's carried tasks without writing."""
     start = _date(week)
-    if start < _monday(_today()):
+    current = _monday(_today())
+    if start < current:
         return {}
     end = _sunday(start)
     sql = "SELECT id FROM plans WHERE week=?"
@@ -401,7 +444,10 @@ def _projection(db, week, task_id=None):
         sql += " AND task_id=?"
         args = (week, task_id)
     saved = {row[0] for row in db.execute(sql, args)}
-    return {row["id"]: row for row in _scheduled(db, start, end, task_id) if row["id"] not in saved}
+    previews = {row["id"]: row for row in _scheduled(db, start, end, task_id) if row["id"] not in saved}
+    if start == current + timedelta(weeks=1) and start <= LAST_DAY:
+        previews.update((row["id"], row) for row in _carry_plans(db, start, task_id))
+    return previews
 
 
 def _membership_views(rows, tasks):
@@ -443,11 +489,14 @@ def _get_plan(db, plan_id, preview_week=None, *, sync_week=False):
     if row:
         task_id, week = row["task_id"], row["week"]
     else:
-        # Only recurring previews have an ID before their first write.
+        # A client can hold a recurring occurrence or a carried membership preview.
         parts = plan_id.split(":", 3)
-        if len(parts) != 4 or parts[0] != "p" or parts[2] != "r":
+        if parts[0] != "p" or not (len(parts) == 3 or (len(parts) == 4 and parts[2] == "r")):
             raise ValueError("找不到周计划项，请刷新并重新选择")
-        week, task_id = parts[1], parts[3].rpartition(":")[0]
+        week = parts[1]
+        task_id = parts[2] if len(parts) == 3 else parts[3].rpartition(":")[0]
+        if work_date(week, week_key=True).weekday() != 0:
+            raise ValueError("找不到周计划项，请刷新并重新选择")
     if sync_week or not row:
         _sync_week(db, task_id, week)
     if not row and not db.execute("SELECT 1 FROM plans WHERE id=?", (plan_id,)).fetchone():
@@ -468,7 +517,7 @@ def _join_week(db, task, week):
         return existing
     if task["status"] != "active":
         raise ValueError("只有进行中的任务可以加入周计划")
-    # Materialize the same ID already offered by a recurring preview.
+    # Materialize the same ID already offered in the weekly preview.
     scheduled = next(iter(_projection(db, week, task["id"]).values()), None)
     if scheduled:
         _write(db, "plans", scheduled)
@@ -653,6 +702,7 @@ def entry_changes(db, entry_id, view_day=None):
 
 def _state(db, day):
     day = work_date(day)
+    _sync_carry(db)
     _sync(db)
     tasks = sorted(_with_utc_creation(db.execute("SELECT * FROM tasks")), key=itemgetter("created_at"))
     events = sorted(_with_utc_creation(db.execute("SELECT * FROM events ORDER BY rowid DESC")),
@@ -674,6 +724,8 @@ def _state(db, day):
 def _command(db, action, payload):
     if not isinstance(payload, dict):
         raise ValueError("无效的表单数据")
+    # Capture Monday's memberships before the first edit of a new week changes eligibility.
+    _sync_carry(db)
     if action == "task.status":
         return _change_task_status(db, payload)
     if action == "task.save":

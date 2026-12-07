@@ -24,14 +24,12 @@ class WorklogTests(unittest.TestCase):
         self.db.execute("PRAGMA foreign_keys=ON")
         self.addCleanup(self.db.close)
         self.db.execute("CREATE TABLE files(id TEXT PRIMARY KEY,name TEXT,mime TEXT,body BLOB)")
+        self.day = date(2026, 11, 30)
+        self.enterContext(patch.object(domain, "_today", side_effect=lambda: self.day))
         domain.init(self.db)
         reports.init(self.db)
         assistant_service.init(self.db)
         collector.init(self.db)
-        self.day = date(2026, 11, 30)
-        clock = patch.object(domain, "_today", side_effect=lambda: self.day)
-        clock.start()
-        self.addCleanup(clock.stop)
 
     def command(self, action, **values):
         with self.db:
@@ -293,12 +291,14 @@ class WorklogTests(unittest.TestCase):
         self.command("task.save", id=legacy, parent_id=root)
         self.assertEqual(next(t["parent_id"] for t in self.state()["tasks"] if t["id"] == legacy), root)
 
-    def test_weekly_plan_membership_uses_task_fields_and_only_selected_weeks(self):
+    def test_weekly_plan_membership_uses_task_fields_and_previews_active_tasks(self):
         task = self.task("发布验收", due="2026-12-04")
         first = self.command("plan.save", task_id=task)
         repeated = self.command("plan.save", task_id=task, week="2026-12-03")
         self.assertEqual(first["id"], repeated["id"])
-        self.assertEqual(self.state("2026-12-07")["plans"], self.state()["plans"])
+        next_plan, = [p for p in self.state("2026-12-07")["plans"] if p["week"] == "2026-12-07"]
+        self.assertEqual(next_plan["task_id"], task)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 1)
         self.command("task.save", id=task, title="发布检查", due="2026-12-06")
         self.command("task.status", id=task, status="done")
         member, = self.state()["plans"]
@@ -306,12 +306,58 @@ class WorklogTests(unittest.TestCase):
         self.assertEqual(member["id"], first["id"])
         for status in ("done", "paused", "dropped"):
             self.command("task.status", id=task, status=status)
+            self.assertFalse(any(p["week"] == "2026-12-07" for p in self.state("2026-12-07")["plans"]))
             with self.assertRaisesRegex(ValueError, "进行中"):
                 self.command("plan.save", task_id=task, week="2026-12-07")
         self.command("task.status", id=task, status="active")
         second = self.command("plan.save", task_id=task, week="2026-12-07")
+        self.assertEqual(second["id"], next_plan["id"])
         self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(len(self.state()["plans"]), 2)
+
+    def test_carry_across_missed_weeks_preserves_progress_and_excludes_unplanned_tasks(self):
+        self.day = date(2026, 12, 28)
+        parent = self.task("跨年交付")
+        child = self.task("验收", parent_id=parent)
+        old = self.plan(child)
+        self.command("entry.save", plan_id=old, day="2026-12-31", title="完成走查")
+        inactive = self.task("已交付")
+        self.plan(inactive)
+        self.command("task.status", id=inactive, status="done")
+        self.state()
+        self.day = date(2027, 1, 18)
+        state = self.state()
+        expected = ["2026-12-28", "2027-01-04", "2027-01-11", "2027-01-18"]
+        self.assertEqual(sorted(p["week"] for p in state["plans"] if p["task_id"] == child), expected)
+        self.assertEqual([(p["task_id"], p["week"]) for p in state["plans"] if p["task_id"] != child],
+                         [(inactive, "2026-12-28")])
+        self.assertEqual([(e["day"], e["plan_id"]) for e in state["entries"]], [("2026-12-31", old)])
+        self.assertEqual(self.state()["plans"], state["plans"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 5)
+
+    def test_monday_status_write_keeps_the_arrived_week_and_stops_next_week(self):
+        tasks = [self.task("先记录完成"), self.task("先编辑任务")]
+        for task in tasks:
+            self.plan(task)
+        self.day = date(2026, 12, 7)
+        self.command("task.status", id=tasks[0], status="done")
+        self.command("task.save", id=tasks[1], status="paused")
+        self.assertEqual({p["task_id"] for p in self.state()["plans"] if p["week"] == "2026-12-07"}, set(tasks))
+        self.day = date(2026, 12, 14)
+        self.command("task.status", id=tasks[1], status="active")
+        self.assertFalse(any(p["week"] == "2026-12-14" for p in self.state()["plans"]))
+
+    def test_rollout_brings_forward_last_week_without_rewriting_older_gaps(self):
+        last_week = self.task("上周手动安排")
+        archived = self.task("之前单独安排")
+        self.command("plan.save", task_id=archived, week="2026-11-02")
+        self.command("plan.save", task_id=last_week, week="2026-11-23")
+        # Earlier versions already stored these plans, but had no rollout checkpoint.
+        self.db.execute("DROP TABLE plan_rollover")
+        domain.init(self.db)
+        memberships = {(p["week"], p["task_id"]) for p in self.state()["plans"]}
+        self.assertEqual(memberships, {("2026-11-02", archived), ("2026-11-23", last_week),
+                                      ("2026-11-30", last_week)})
 
     def test_create_subtask_in_week_is_atomic_and_idempotent(self):
         parent = self.task()

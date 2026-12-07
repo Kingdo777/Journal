@@ -103,6 +103,11 @@ async function saveEntry(ctx,payload){
     await refresh();
     return saved;
   }
+  // A first entry can put a task in this week's plan and next week's preview.
+  if(membership<0 && plan.week===week(ctx.today) && (ctx.page==='tasks' || ctx.page==='plan')){
+    await refresh();
+    return saved;
+  }
   if(membership<0)state.plans.push(plan);
   else state.plans[membership]=plan;
   if(previous && previous.day===entry.day && previous.created_at===entry.created_at)state.entries[index]=entry;

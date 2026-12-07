@@ -23,10 +23,11 @@ SKILL_DIR = Path(__file__).with_name("skills") / "work-journal"
 SYSTEM_PROMPT = (Path(__file__).with_name("system_prompt.txt").read_text(encoding="utf-8") +
                  "\n" + (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[-1].strip())
 API_REFERENCE = (SKILL_DIR / "references" / "api.md").read_text(encoding="utf-8")
-PROMPT_VERSION = "v2.6"
+PROMPT_VERSION = "v2.7"
 WORK_TZ = timezone(timedelta(hours=8))
 PERIODS = {"day": "日报", "week": "周报", "month": "月报", "year": "年报"}
 STATUS_NAMES = {"active": "进行中", "paused": "挂起", "dropped": "放弃", "done": "完成"}
+RELATIVE_WEEK = re.compile(r"(上|下|这|本)(?:一?周|个?星期)(?![一二三四五六日天])")
 MODEL_RESPONSE_TIMEOUT = 120
 MODEL_PROBE_TIMEOUT = 40
 
@@ -362,8 +363,10 @@ def _period_request(message):
 
 
 def _period_day(message, day, period):
-    if period == "week" and "上周" in message:
-        return day - timedelta(days=7)
+    if period == "week":
+        relative = RELATIVE_WEEK.search(message)
+        if relative:
+            return day + timedelta(weeks={"上": -1, "下": 1}.get(relative[1], 0))
     if period == "month" and re.search(r"上个?月", message):
         return day.replace(day=1) - timedelta(days=1)
     if period == "year" and "去年" in message:
@@ -372,9 +375,11 @@ def _period_day(message, day, period):
 
 
 def _query_period(message):
+    if intents.WEEK_PLANS.fullmatch(message):
+        return "week"
     if not re.search(r"查|看看|列出|如何|怎么样|哪些|进展情况|关键进展$|[？?]|(?:做|干|完成)了?(?:什么|啥)", message):
         return "day"
-    if re.search(r"(?:上|本|这)周(?![一二三四五六日天])", message):
+    if RELATIVE_WEEK.search(message):
         return "week"
     if re.search(r"上个?月|本月|这个?月", message):
         return "month"
@@ -852,18 +857,18 @@ def _chat(db, data, trial=False, capture=False, capture_profile=None):
         ctx = _demo_context(day)
         return _model_message(profile, message, ctx, prefs["preferences"], [])
 
+    task_id = _field(data.get("task_id"), 120, "任务标识")
+    entry_id = _field(data.get("entry_id"), 120, "进展标识")
+    query_period = "day" if capture or entry_id or command else _query_period(message)
+    if query_period != "day":
+        day = _period_day(message, day, query_period)
     outer = db.in_transaction
     state = domain.state(db, day.isoformat())
     _release_read(db, outer)
-    task_id = _field(data.get("task_id"), 120, "任务标识")
-    entry_id = _field(data.get("entry_id"), 120, "进展标识")
     if entry_id and not re.search(r"今[天日]|昨[天日]|前天|那天|这天|当天|上周|\d月|\d{4}-\d", content or message):
         original = next((e for e in state["entries"] if e["id"] == entry_id), None)
         if original and re.search(r"修|改|更正|纠正|该条|这条|这一条", message):
             day = _date(original["day"])
-    query_period = "day" if capture or entry_id or command else _query_period(message)
-    if query_period != "day":
-        day = _period_day(message, day, query_period)
     if not task_id and not capture and re.search(r"[？?]|如何|怎么样|查|干了什么|做了什么", message):
         named = [t["id"] for t in state["tasks"] if t["title"] in message]
         if len(named) == 1:

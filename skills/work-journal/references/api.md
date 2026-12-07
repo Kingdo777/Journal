@@ -21,7 +21,7 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 | HTTP 动作 | 请求字段 | 返回与约束 |
 | --- | --- | --- |
 | `GET /api/health` | 无 | `app, today, version` |
-| `state` | 可选 `day, include_plan_calendar` | `today, tasks, plans, entries, events, plan_events, day_marks, calendar_days, calendar_years, settings, collector`。`day_marks` 列出选定周适用的手动标记 `{day,kind}`。`calendar_days` 按 ISO 日期提供节假日和调休的信息 `{kind,name}`，其中 `holiday` 为放假，`workday` 为补班。`calendar_years` 列出已收录官方年度调休安排的年份。`include_plan_calendar:true` 额外返回 `projected_plan_weeks`，以任务 ID 为键列出当前及未来自动排期的周一日期，供任务库与已保存的计划合并筛选。每个任务在同一周对应一条计划。计划行的标题、状态和截止日期取自任务，进展的 `plan_id` 指向相应任务的周计划记录。 |
+| `state` | 可选 `day, include_plan_calendar` | `today, tasks, plans, entries, events, plan_events, day_marks, calendar_days, calendar_years, settings, collector`。`day_marks` 列出选定周适用的手动标记 `{day,kind}`。`calendar_days` 按 ISO 日期提供节假日和调休的信息 `{kind,name}`，其中 `holiday` 为放假，`workday` 为补班。`calendar_years` 列出已收录官方年度调休安排的年份。`include_plan_calendar:true` 额外返回 `projected_plan_weeks`，以任务 ID 为键列出当前及未来自动排期的周一日期，供任务库与已保存的计划合并筛选。普通任务可以预览紧接本周的下一周。已启用周期自动排期的任务可预览后续排期。每个任务在同一周对应一条计划。计划行的标题、状态和截止日期取自任务，进展的 `plan_id` 指向相应任务的周计划记录。 |
 | `day.mark` | `day, kind` | 返回 `{day,kind}`。`rest` 表示当天休息且无已确认进展，`overtime` 表示休息日加班，`null` 撤销当天的标记。只有今天及过去的周末或节假日放假日可以设置，调休上班的周末视为工作日。没有手动标记时，根据当天是否有进展显示加班或休息。后续补录或移动进展到休息日时，系统会同时清除该日的休息标记。 |
 | `task.save` | 新建至少 `title`。编辑提供 `id`。可用 `detail, attachments, kind, parent_id, status, due, auto_plan, anchor, repeat_days, expected_updated_at`。 | `id, updated_at`。用 `parent_id:null` 设为独立任务。周期自动排期需要起始日和正整数天数。 |
 | `task.status` | `id, status`，可传 `expected_updated_at, calendar_day` | 返回 `id, updated_at`。提供正在查看的日期 `calendar_day` 时，额外返回这项任务已保存的周计划及查看周的预排计划（`plans`），还有当前和未来自动排期的周一日期列表（`projected_plan_weeks`）。 |
@@ -32,6 +32,8 @@ curl -sS http://127.0.0.1:3002/api/report.get -H 'Content-Type: application/json
 任务的 `detail` 是可选文本，`attachments` 是已上传文件的引用列表。`state.tasks` 返回文件的 `id, name`。已有任务默认详情为空字符串，附件为空列表。通过 `task.save` 编辑时省略字段会保留原值，传 `""` 或 `[]` 可分别清空详情或附件。传入附件列表时，以此替换任务的全部附件。
 
 `state.tasks` 中的 `created_at` 是创建时间。当前已完成的任务通过 `completed_at` 返回最近一次进入完成状态的时间。重新打开任务或缺少对应历史记录时，该字段为 `null`。界面按北京时间展示。
+
+换周时，上周计划中仍在进行的任务和子任务各自顺延到新一周。同一任务已在该周计划里时复用已有记录。已完成、挂起或放弃的任务停止顺延。已启用自动排期的周期任务按执行间隔生成该周计划。每条进展和进展附件仍归在原工作日期。
 
 任务树最多三层。新建子任务或更换上级时，`parent_id` 指向进行中的一级或二级任务，从该上级到根任务的整条路径均须进行中。移动任务时，其下已有子任务也须能放入这三层。周计划中新建任务使用同一规则。
 

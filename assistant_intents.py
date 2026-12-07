@@ -13,10 +13,10 @@ WORK_STATEMENT = re.compile(r"^(?:(?:今天|今日|昨天|昨日|我|我们|刚�
 TASK_FINISHED = re.compile(r"^(?:(?:今天|今日|昨天|昨日|我|我们|已经|已)\s*)*(?:把|将)?(.+?)(?:这[个项]|的)?任务(?:已经|已)?(?:完成|做完|搞定)了?[。！!]*$")
 UNSPECIFIED = {"任务", "一个任务", "一项任务", "工作", "事情", "这项", "这个", "它", "了", "一个", "一项"}
 FORM = re.compile(r"^请(?:为任务「.*?」记录进展，具体内容为|更新任务「.*?」，具体修改为|修改任务「.*?」在 .*? 的进展「.*?」。\n原内容：.*?\n修改为)[：:](.*)$", re.S)
-CURRENT_WEEK_PLANS = re.compile(
+WEEK_PLANS = re.compile(
     r"(?:请问|请帮我|帮我|请)?(?:查看|查询|看看|看一下|查一下|列出)?(?:我(?:们)?的?)?"
-    r"(?:(?:本周|这周|本星期|这(?:个)?星期)(?:的)?(?:我(?:们)?的?)?"
-    r"(?:都?有(?:哪些|什么|啥)|安排了(?:哪些|什么))?(?:工作)?(?:计划|安排|任务|目标)"
+    r"(?:(?:本周|这周|本星期|这(?:个)?星期|[上下]一?周|[上下](?:个)?星期)(?:的)?(?:我(?:们)?的?)?"
+    r"(?:都?有(?:哪些|什么|啥)|安排了(?:哪些|什么))?(?:工作)?(?:周?计划|安排|任务|目标)"
     r"|周计划)(?:都?有(?:哪些|什么)|是什么)?(?:呢|吗)?[？?。]?"
 )
 
@@ -211,7 +211,7 @@ def local_intent(message, ctx):
         return operation("collector.settings")
     if re.fullmatch(r"(?:查看|查询|列出|看看)?(?:已配置的|可用的)?模型(?:列表|有哪些)[？?]?", message):
         return operation("model.list")
-    if CURRENT_WEEK_PLANS.fullmatch(message):
+    if WEEK_PLANS.fullmatch(message):
         return operation("plan.list", week=ctx["day"], **({"task_id":ctx["task_id"]} if ctx["task_id"] else {}))
     archive = re.fullmatch(r"(?:请|帮我)?(?:归档|保存快照)[：:\s]*(?:本周|本月|今年)?(周报|月报|年报)", message)
     if archive:
