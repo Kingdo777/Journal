@@ -35,6 +35,8 @@ def release_session(root):
     """The shared mapping vanishes after the last launcher and server have exited."""
     from windows_kernel import lifecycle_lock
 
+    # The broker can inherit an 8.3 path while the bootstrap and restart waiter see its long name.
+    root = Path(root).resolve()
     install = json.loads((root / "journal-install.json").read_text(encoding="utf-8"))
     base, edition = install["build"], install["edition"]
     if type(base) is not int or not 0 <= base <= 10**18 or edition not in {"offline", "lite"}:

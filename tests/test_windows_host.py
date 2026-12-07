@@ -249,7 +249,12 @@ class WindowsHostTests(unittest.TestCase):
         self.assertFalse((self.app / "data").exists())
 
     def test_desktop_auto_restart_waits_for_shared_clients_and_reopens_selected_build(self):
-        self.enterContext(patch.dict(os.environ, {"WORKJOURNAL_INSTALL_ROOT": str(self.app)}))
+        import ctypes
+        # Windows can hand a desktop helper the short spelling of the very same install.
+        short_path = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(self.app), short_path, len(short_path))
+        inherited_root = short_path.value if 0 < length < len(short_path) else str(self.app)
+        self.enterContext(patch.dict(os.environ, {"WORKJOURNAL_INSTALL_ROOT": inherited_root}))
         (self.app / "journal-install.json").write_text('{"build":1,"edition":"lite"}')
         with (self.app / "journal_update.py").open("a", encoding="utf-8") as updater:
             updater.write("\ndef check_for_update(root): return {'status':'current'}\n")
@@ -298,8 +303,9 @@ if __name__ == '__main__':
         windows = list(staged.glob("opened-*.txt"))
         self.assertEqual(len(windows), 2)
         for window in windows:
-            self.assertEqual(json.loads(window.read_text(encoding="utf-8")),
-                             [str(staged / "WorkJournal-lite.exe"), "--data-dir", str(self.data)])
+            exe, flag, directory = json.loads(window.read_text(encoding="utf-8"))
+            self.assertEqual((Path(exe), flag, Path(directory)),
+                             ((staged / "WorkJournal-lite.exe").resolve(), "--data-dir", self.data.resolve()))
         self.assert_released()
 
     def test_default_desktop_rejects_an_unrelated_http_service(self):
