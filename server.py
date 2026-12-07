@@ -3,7 +3,7 @@ import argparse
 import errno
 import hashlib
 from ipaddress import ip_address
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -128,6 +128,13 @@ class JournalHTTPServer(ThreadingHTTPServer):
         if os.name == "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    def get_request(self):
+        connection, address = super().get_request()
+        if not self.daemon_threads:
+            # Idle browser preconnections must not hold an outgoing desktop build open indefinitely.
+            connection.settimeout(30)
+        return connection, address
 
 
 class Request(BaseHTTPRequestHandler):
@@ -333,7 +340,12 @@ def main(website_launcher=None):
         website_launcher(DATA, args.open)
         return
     url = f"http://127.0.0.1:{PORT}"
-    with running_server() as httpd:
+    install = update_install_root()
+    session = nullcontext()
+    if install:
+        from windows_restart import website_session
+        session = website_session(install)
+    with session, running_server() as httpd:
         print(f"监听地址  0.0.0.0:{PORT}\n本机访问  {url}\n数据目录  {DATA}", flush=True)
         if args.open:
             Timer(0.4, partial(webbrowser.open, url)).start()

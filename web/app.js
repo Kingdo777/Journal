@@ -1,7 +1,7 @@
 import {renderTasks, renderPlan, bindTasks, openPlan, openEntry, taskTimes, weeklyTaskTree, renderTaskTree} from './tasks.js';
 import {escapeHTML as esc, linkifyText} from './text-links.js';
 import {renderReport, bindReport} from './reports.js';
-import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant} from './assistant.js';
+import {renderSettings, bindSettings, openAssistant, renderAssistant, bindAssistant, hasUnsavedAssistantWork} from './assistant.js';
 import {MIN_DAY, MAX_DAY, calendarDay, clampDay, inRange, monday as week, shiftDay as shift} from './date-range.js';
 
 const paths = {
@@ -75,12 +75,22 @@ async function result(response){
   return data;
 }
 const pendingViewWrites=new Set();
+let pendingRequests=0;
+async function request(url,options){
+  pendingRequests++;
+  try{return await result(await fetch(url,options));}
+  finally{pendingRequests--;}
+}
+
+// The desktop host asks before closing a window to install a downloaded update.
+window.workJournalCanRestart=()=>!pendingRequests && !document.querySelector('dialog[open]') && !hasUnsavedAssistantWork();
+
 async function api(action,payload={}){
-  const request=fetch('/api/'+encodeURIComponent(action),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).then(result);
-  if(action!=='task.status' && action!=='entry.save' && action!=='day.mark')return request;
-  pendingViewWrites.add(request);
-  try{return await request;}
-  finally{pendingViewWrites.delete(request);}
+  const response=request('/api/'+encodeURIComponent(action),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  if(action!=='task.status' && action!=='entry.save' && action!=='day.mark')return response;
+  pendingViewWrites.add(response);
+  try{return await response;}
+  finally{pendingViewWrites.delete(response);}
 }
 async function saveEntry(ctx,payload){
   const currentAtSubmit=ctx.isCurrent();
@@ -122,7 +132,7 @@ async function saveEntry(ctx,payload){
   return saved;
 }
 function upload(file){
-  return fetch('/api/upload?name='+encodeURIComponent(file.name),{method:'POST',body:file}).then(result);
+  return request('/api/upload?name='+encodeURIComponent(file.name),{method:'POST',body:file});
 }
 function toast(message){
   const box=document.querySelector('#toast-area'),node=document.createElement('div');node.className='app-toast';node.textContent=message;

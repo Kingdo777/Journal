@@ -106,6 +106,13 @@ class WindowsHostTests(unittest.TestCase):
             args.extend(["--parent", str(os.getpid())])
         return self.start(*args)
 
+    def desktop_command(self, client, command):
+        client.stdin.write(command + "\n")
+        client.stdin.flush()
+        reply = Queue()
+        Thread(target=lambda: reply.put(client.stdout.readline().rstrip("\r\n")), daemon=True).start()
+        return reply.get(timeout=10)
+
     def assert_released(self):
         deadline = time.monotonic() + 10
         while True:
@@ -223,11 +230,7 @@ class WindowsHostTests(unittest.TestCase):
                 self.fail("automatic update did not finish")
             time.sleep(.05)
         def command(line):
-            desktop.stdin.write(line + "\n")
-            desktop.stdin.flush()
-            reply = Queue()
-            Thread(target=lambda: reply.put(desktop.stdout.readline().rstrip("\r\n")), daemon=True).start()
-            return reply.get(timeout=5)
+            return self.desktop_command(desktop, line)
 
         self.assertEqual(command("GETPROXY"), "PROXY ")
         endpoint = "http://127.0.0.1:7890"
@@ -244,6 +247,60 @@ class WindowsHostTests(unittest.TestCase):
         self.assertEqual(desktop.wait(timeout=10), 0)
         self.assertIsNone(website.poll())
         self.assertFalse((self.app / "data").exists())
+
+    def test_desktop_auto_restart_waits_for_shared_clients_and_reopens_selected_build(self):
+        self.enterContext(patch.dict(os.environ, {"WORKJOURNAL_INSTALL_ROOT": str(self.app)}))
+        (self.app / "journal-install.json").write_text('{"build":1,"edition":"lite"}')
+        with (self.app / "journal_update.py").open("a", encoding="utf-8") as updater:
+            updater.write("\ndef check_for_update(root): return {'status':'current'}\n")
+        # Exercise the installed bootstrap and selected executable without opening visible test windows.
+        bootstrap = self.app / "windows_launcher.py"
+        bootstrap.rename(self.app / "installed_launcher.py")
+        bootstrap.write_text("""from installed_launcher import *
+if __name__ == '__main__':
+    from uuid import uuid4
+    def record_window(command, *, env, cwd):
+        (cwd / ('opened-' + uuid4().hex + '.txt')).write_text(json.dumps(command), encoding='utf-8')
+        return 0
+    subprocess.call = record_window
+    sys.exit(launch(Path(__file__).resolve().parent, sys.argv[1], sys.argv[2:]))
+""")
+        staged = self.app / ".journal-updates/versions/2"
+        (staged / "web").mkdir(parents=True)
+        for name in ("server.py", "windows_host.py", "web/index.html", "WorkJournal-lite.exe"):
+            (staged / name).touch()
+
+        def desktop():
+            process, ready = self.start(self.app / "windows_host.py", "desktop", "--parent",
+                                        str(os.getpid()), "--update-control", "--data-dir", self.data)
+            self.assertEqual(ready, "READY " + self.url)
+            return process
+
+        one, two = desktop(), desktop()
+        website, _ = self.launch("website", self.data)
+        (self.app / ".journal-updates/current").write_text("2")
+        self.assertEqual(self.desktop_command(one, "STATUS"), "PENDING 0")
+        self.assertTrue(self.desktop_command(one, "RESTART").startswith("ERROR "))
+        website.terminate()
+        website.wait(timeout=5)
+        for client in (one, two):
+            self.assertEqual(self.desktop_command(client, "STATUS"), "PENDING 2")
+            self.assertEqual(self.desktop_command(client, "RESTART"), "RESTARTING 2")
+        self.assertEqual(self.desktop_command(one, "RESTART"), "RESTARTING 2")
+        one.stdin.close()
+        one.wait(timeout=10)
+        self.assertFalse(list(staged.glob("opened-*.txt")))
+        two.stdin.close()
+        two.wait(timeout=10)
+        deadline = time.monotonic() + 15
+        while len(list(staged.glob("opened-*.txt"))) != 2 and time.monotonic() < deadline:
+            time.sleep(.1)
+        windows = list(staged.glob("opened-*.txt"))
+        self.assertEqual(len(windows), 2)
+        for window in windows:
+            self.assertEqual(json.loads(window.read_text(encoding="utf-8")),
+                             [str(staged / "WorkJournal-lite.exe"), "--data-dir", str(self.data)])
+        self.assert_released()
 
     def test_default_desktop_rejects_an_unrelated_http_service(self):
         class UnrelatedService(BaseHTTPRequestHandler):

@@ -120,6 +120,29 @@ let incoming = null;
 const running = new Map();
 const pendingSaves = new Set();
 const pendingOperations = new Set();
+
+export function hasUnsavedAssistantWork(){
+  if(running.size || pendingSaves.size || pendingOperations.size || active?.composer || active?.pendingFiles.length)return true;
+  // A recovered tab may still have its composer draft before the assistant page is opened.
+  if(!active){
+    try{if(sessionStorage.getItem(composerKey))return true;}catch{}
+  }
+  const forms=document.querySelectorAll('#wa-settings form:not([data-wa-form="inbox"]), form[data-candidate-edit]');
+  for(const form of forms){
+    for(const field of form.elements){
+      if(field instanceof HTMLSelectElement){
+        const original=Array.from(field.options).find(option=>option.defaultSelected) || field.options[0];
+        if(field.value!==original?.value)return true;
+      }else if(field.type==='checkbox'){
+        if(field.checked!==field.defaultChecked)return true;
+      }else if((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value!==field.defaultValue){
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function activeJob(id) { return running.has(id); }
 function canSend(a) { return !activeJob(a.key) && Boolean(a.composer.trim() || a.pendingFiles.length); }
 function assistantNode() { return document.getElementById('wa-assistant'); }
@@ -945,7 +968,9 @@ function bindUpdateControls(panel, ctx) {
     if (busy) note = '正在检查并下载可用更新…';
     else if (update.status === 'error') note = update.message || '暂时无法检查更新';
     else if (update.pending > update.running) {
-      note = '版本 ' + update.pending + ' 已下载，关闭所有工作手记窗口和网站启动终端，再打开即可更新。';
+      note = '版本 ' + update.pending + ' 已下载。' + (window.workJournalAutoRestart === true
+        ? '完成编辑后，桌面应用会自动重启。如有网站模式启动终端，请先关闭。'
+        : '关闭所有工作手记窗口和网站模式启动终端，再打开即可更新。');
     } else if (update.status === 'current' || update.status === 'ready') note = '已是最新版本';
     output.textContent = (update.running ? '版本 ' + update.running : '初始版本') + ' · ' + note;
   }
@@ -982,14 +1007,14 @@ function bindUpdateControls(panel, ctx) {
       const response = await fetch('/api/update-proxy', {cache:'no-store'});
       if (response.status === 400) {
         savedUrl = null;
-        address.value = '';
+        address.defaultValue = address.value = '';
         repairProxy = true;
         proxyMessage('已保存的更新代理无效，请重新填写，或留空并保存以使用系统代理。', false);
         return;
       }
       if (!response.ok) throw new Error('无法读取更新代理，请重试。');
       const settings = await response.json();
-      savedUrl = address.value = settings.url;
+      savedUrl = address.defaultValue = address.value = settings.url;
       feedback.textContent = '';
     } catch {
       savedUrl = null;
@@ -1007,7 +1032,7 @@ function bindUpdateControls(panel, ctx) {
     display(lastUpdateStatus);
     try {
       const settings = await ctx.api('update-proxy', {url:address.value.trim()});
-      savedUrl = address.value = settings.url;
+      savedUrl = address.defaultValue = address.value = settings.url;
       repairProxy = false;
       proxyMessage(savedUrl ? '更新代理已保存。' : '已恢复使用系统代理。', true);
       return true;

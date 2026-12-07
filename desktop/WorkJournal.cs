@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -21,6 +22,13 @@ internal sealed class WorkJournal : Form
     private Process helper;
     private bool closing;
     private bool reportingError;
+    private bool checkingRestart;
+    private bool usingUpdateControls;
+    private Timer restartTimer;
+    private WebView2 browser;
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr window);
 
     [STAThread]
     private static int Main(string[] args)
@@ -175,7 +183,7 @@ internal sealed class WorkJournal : Form
             helper.Exited += (sender, ev) => Fail("本地服务意外退出，请重新打开工作手记。");
             helper.EnableRaisingEvents = true;
             status.Text = "正在打开工作手记…";
-            var browser = new WebView2 { Dock = DockStyle.Fill };
+            browser = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(browser);
             if (external) AddDesktopUpdateControls();
             status.BringToFront();
@@ -187,6 +195,21 @@ internal sealed class WorkJournal : Form
             if (closing) return;
             var core = browser.CoreWebView2;
             core.Settings.IsStatusBarEnabled = false;
+            if (File.Exists(Path.Combine(InstallRoot(), "journal-install.json")))
+            {
+                // The native helper owns restart decisions. The page can only report whether its work is saved.
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                    "if(window===top && location.origin==='" + home.GetLeftPart(UriPartial.Authority) + "') {" +
+                    "window.workJournalAutoRestart=true; let edited=false;" +
+                    "for(const name of ['input','change','drop','paste']) addEventListener(name,()=>{edited=true},true);" +
+                    "window.workJournalUntouched=()=>!edited;}");
+                if (closing) return;
+                restartTimer = new Timer { Interval = 5000 };
+                restartTimer.Tick += async (sender, ev) => {
+                    if (!usingUpdateControls) await CheckForRestart(false);
+                };
+                restartTimer.Start();
+            }
             core.NavigationStarting += OnNavigationStarting;
             core.NewWindowRequested += OnNewWindowRequested;
             core.PermissionRequested += OnPermissionRequested;
@@ -224,6 +247,67 @@ internal sealed class WorkJournal : Form
         if (reply != null && reply.StartsWith("ERROR ", StringComparison.Ordinal))
             throw new InvalidOperationException(reply.Substring(6));
         throw new IOException("未收到桌面更新服务的答复。");
+    }
+
+    private bool CanCheckWindow()
+    {
+        Uri page;
+        return !closing && !reportingError && IsWindowEnabled(Handle) && browser.CoreWebView2 != null &&
+            Uri.TryCreate(browser.CoreWebView2.Source, UriKind.Absolute, out page) && IsJournal(page) &&
+            (page.AbsolutePath == "/" || page.AbsolutePath == "/index.html");
+    }
+
+    private async Task<string> ReadRestartSafety()
+    {
+        // Older independently hosted sites have no draft API. Only auto-restart an untouched overview there.
+        return await browser.ExecuteScriptAsync(
+            "(function(){if(document.readyState!=='complete')return false;" +
+            "if(typeof window.workJournalCanRestart==='function')return window.workJournalCanRestart()===true;" +
+            "if(window.workJournalUntouched?.() && (!location.hash || location.hash.split('?')[0]==='#home')" +
+            " && !document.querySelector('dialog[open],[aria-modal=true]'))return true;return null;})()");
+    }
+
+    private async Task<bool> CheckForRestart(bool manual)
+    {
+        if (checkingRestart || !CanCheckWindow()) return false;
+        checkingRestart = true;
+        bool locked = false;
+        try
+        {
+            string build = await UpdateCommand("STATUS", "PENDING ");
+            if (build == "0" || !CanCheckWindow()) return false;
+            string safe = await ReadRestartSafety();
+            if (!CanCheckWindow() || (!manual && usingUpdateControls)) return false;
+            bool approved = false;
+            if (safe != "true")
+            {
+                Text = AppTitle + " · 更新已就绪，等候保存工作";
+                if (!manual || safe != "null") return true;
+                approved = MessageBox.Show(this, "网页无法判断草稿是否已保存。已保存工作并准备重启桌面吗？",
+                    AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                if (!approved || !CanCheckWindow()) return true;
+            }
+            // Keep edits from starting between the final draft check and the helper's handoff.
+            browser.Enabled = false;
+            locked = true;
+            if (!approved && await ReadRestartSafety() != "true") return true;
+            if (!CanCheckWindow() || (!manual && usingUpdateControls)) return true;
+            await UpdateCommand("RESTART", "RESTARTING ");
+            if (!closing) Close();
+            return true;
+        }
+        catch (Exception error)
+        {
+            if (manual) throw;
+            if (!closing) Text = AppTitle + " · " + error.Message;
+            return false;
+        }
+        finally
+        {
+            if (locked && !closing) browser.Enabled = true;
+            checkingRestart = false;
+        }
     }
 
     private async Task EditUpdateProxy()
@@ -272,12 +356,15 @@ internal sealed class WorkJournal : Form
         var proxy = new ToolStripButton("更新代理设置") { Alignment = ToolStripItemAlignment.Right };
         EventHandler dispatch = async (sender, ev) => {
             // Both controls share the helper's request/reply pipe.
+            if (checkingRestart) return;
+            usingUpdateControls = true;
             strip.Enabled = false;
             try
             {
                 if (sender == proxy) { await EditUpdateProxy(); return; }
                 button.Text = "正在检查桌面更新…";
                 string message = await UpdateCommand("CHECK", "UPDATE ");
+                if (!closing && await CheckForRestart(true)) return;
                 if (!closing) MessageBox.Show(this, message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception error)
@@ -288,6 +375,7 @@ internal sealed class WorkJournal : Form
             }
             finally
             {
+                usingUpdateControls = false;
                 if (!closing) { strip.Enabled = true; button.Text = "检查桌面更新"; }
             }
         };
@@ -379,6 +467,7 @@ internal sealed class WorkJournal : Form
         base.OnFormClosing(ev);
         if (ev.Cancel) return;
         closing = true;
+        if (restartTimer != null) restartTimer.Dispose();
         if (helper != null)
         {
             helper.EnableRaisingEvents = false;

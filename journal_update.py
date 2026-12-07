@@ -28,7 +28,7 @@ ROOT_ASSETS = {"WorkJournal-lite.exe", "WorkJournal-offline.exe", "Microsoft.Web
                "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll", "WebView2-LICENSE.txt",
                "system_prompt.txt"}
 REQUIRED = (ROOT_ASSETS - {"WebView2-LICENSE.txt"}) | {
-    "windows_host.py", "windows_launcher.py", "windows_kernel.py", "journal_update.py", "server.py",
+    "windows_host.py", "windows_launcher.py", "windows_kernel.py", "windows_restart.py", "journal_update.py", "server.py",
     "web/index.html", "web/app.js", "skills/work-journal/SKILL.md",
 }
 

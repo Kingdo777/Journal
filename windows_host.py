@@ -59,6 +59,8 @@ def serve(data, key):
             resources.enter_context(release_session(Path(install)))
         httpd = resources.enter_context(server.running_server())
         if install:
+            # Keep the old release pinned until requests already accepted (including LAN saves) finish.
+            httpd.daemon_threads = False
             start_update_checks(Path(install))
         resources.enter_context(handle(create_event(None, True, False, key + "-ready")))
         # The launching client only reads our startup result, then disconnects.
@@ -95,7 +97,10 @@ def desktop_update_message(install):
     if view["status"] == "busy":
         return "正在后台检查桌面更新。"
     if view["pending"]:
-        return f"桌面版本 {view['pending']} 已就绪，关闭所有工作手记窗口后重新打开即可更新。"
+        from windows_restart import website_is_running
+        if website_is_running(install):
+            return f"桌面版本 {view['pending']} 已下载，关闭本机网站模式后，桌面窗口会自动重启。"
+        return f"桌面版本 {view['pending']} 已下载，窗口空闲后将自动重启。"
     return "桌面应用已是最新版本。"
 
 
@@ -119,9 +124,34 @@ def desktop_update_command(install, line):
     return "ERROR 无法识别桌面更新命令。"
 
 
-def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False, update_control=False):
+def read_desktop_commands(install, data_override):
+    from windows_restart import pending_restart, request_restart
+
+    restarting = None
+    for line in sys.stdin.buffer:
+        command = line.rstrip(b"\r\n")
+        try:
+            if command == b"STATUS":
+                reply = "PENDING " + str(pending_restart(install, server.ROOT) or 0)
+            elif command == b"RESTART":
+                if restarting is None:
+                    restarting = request_restart(install, server.ROOT, data_override)
+                reply = "RESTARTING " + str(restarting)
+            else:
+                reply = desktop_update_command(install, command)
+        except (ValueError, OSError, RuntimeError):
+            reply = "ERROR 无法处理桌面更新请求，请稍后重试。"
+        print(reply, flush=True)
+
+
+def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False, update_control=False,
+               data_override=None):
     key = service_key(data)
+    install = server.update_install_root()
     with ExitStack() as resources:
+        if desktop_parent is None and install:
+            from windows_restart import website_session
+            resources.enter_context(website_session(install))
         resources.enter_context(handle(create_event(None, True, False, key + "-client")))
         if desktop_parent is not None:
             parent = resources.enter_context(handle(open_process(SYNCHRONIZE, False, desktop_parent)))
@@ -131,8 +161,7 @@ def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False,
                 external = reuse_website and existing_website()
                 if not external:
                     start_service(data)
-        install = server.update_install_root() if external else None
-        if install:
+        if external and install:
             # Independent websites (including Docker) do not check for desktop updates.
             from windows_launcher import start_update_checks
             start_update_checks(install)
@@ -142,13 +171,12 @@ def run_client(data, *, desktop_parent=None, browser=False, reuse_website=False,
             def read_until_closed():
                 try:
                     if native_updates:
-                        for line in sys.stdin.buffer:
-                            print(desktop_update_command(install, line.rstrip(b"\r\n")), flush=True)
+                        read_desktop_commands(install, data_override)
                     else:
                         sys.stdin.buffer.read()
                 finally:
                     closed.set()
-            print(("EXTERNAL " if native_updates else "READY ") + address(), flush=True)
+            print(("EXTERNAL " if external and native_updates else "READY ") + address(), flush=True)
             Thread(target=read_until_closed, daemon=True).start()
         else:
             print(f"本机访问  {address()}\n数据目录  {data}\n按 Ctrl+C 停止网站模式。", flush=True)
@@ -179,7 +207,8 @@ def main():
     if mode == "serve":
         serve(data, service_key(data))
     else:
-        run_client(data, desktop_parent=args.parent, reuse_website=not override, update_control=args.update_control)
+        run_client(data, desktop_parent=args.parent, reuse_website=not override, update_control=args.update_control,
+                   data_override=args.data_dir)
 
 
 if __name__ == "__main__":
