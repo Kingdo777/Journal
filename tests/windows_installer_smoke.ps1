@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string] $Installer,
     [Parameter(Mandatory)][string] $UpdateArchive,
     [Parameter(Mandatory)][long] $BuildNumber

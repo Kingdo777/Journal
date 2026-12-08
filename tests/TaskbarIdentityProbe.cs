@@ -24,7 +24,7 @@ internal static class TaskbarIdentityProbe
     {
         void GetCount(out uint count);
         void GetAt(uint index, out PropertyKey key);
-        void GetValue(ref PropertyKey key, IntPtr value);
+        [PreserveSig] int GetValue(ref PropertyKey key, IntPtr value);
     }
 
     [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -44,7 +44,19 @@ internal static class TaskbarIdentityProbe
     [DllImport("ole32.dll")]
     private static extern int PropVariantClear(IntPtr value);
 
-    private static string ReadAppModelProperty(IPropertyStore store, uint id)
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathName(string path, StringBuilder result, uint capacity);
+
+    private static string LongPath(string path)
+    {
+        var result = new StringBuilder(32768);
+        uint count = GetLongPathName(path, result, (uint)result.Capacity);
+        if (count == 0 || count >= result.Capacity)
+            throw new IOException("Could not resolve shortcut target path '" + path + "' (Win32 " + Marshal.GetLastWin32Error() + ").");
+        return result.ToString();
+    }
+
+    private static void CheckAppModelProperty(IPropertyStore store, uint id, string expected)
     {
         var key = new PropertyKey { format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), id = id };
         // Native 64-bit PROPVARIANT: 8-byte header and 16-byte value union.
@@ -52,8 +64,19 @@ internal static class TaskbarIdentityProbe
         Marshal.Copy(new byte[24], 0, value, 24);
         try
         {
-            store.GetValue(ref key, value);
-            return Marshal.ReadInt16(value) == 31 ? Marshal.PtrToStringUni(Marshal.ReadIntPtr(value, 8)) : null;
+            int result = store.GetValue(ref key, value);
+            var type = (VarEnum)Marshal.ReadInt16(value);
+            string actual = null;
+            if (result >= 0)
+            {
+                IntPtr text = Marshal.ReadIntPtr(value, 8);
+                if (type == VarEnum.VT_BSTR && text != IntPtr.Zero) actual = Marshal.PtrToStringBSTR(text);
+                if (type == VarEnum.VT_LPWSTR) actual = Marshal.PtrToStringUni(text);
+            }
+            if (actual != expected)
+                throw new InvalidOperationException(String.Format(
+                    "App model property {0}: expected '{1}', got '{2}' ({3}, HRESULT 0x{4:X8}).",
+                    id, expected, actual ?? "<null>", type, result));
         }
         finally { PropVariantClear(value); Marshal.FreeCoTaskMem(value); }
     }
@@ -66,10 +89,9 @@ internal static class TaskbarIdentityProbe
             ((IPersistFile)link).Load(path, 0);
             var target = new StringBuilder(32768);
             ((IShellLinkW)link).GetPath(target, target.Capacity, IntPtr.Zero, 0);
-            if (!String.Equals(target.ToString(), expectedTarget, StringComparison.OrdinalIgnoreCase))
+            if (!String.Equals(LongPath(target.ToString()), LongPath(expectedTarget), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Shortcut " + path + ": expected " + expectedTarget + ", got " + target);
-            string id = ReadAppModelProperty((IPropertyStore)link, 5);
-            if (id != AppId) throw new InvalidOperationException("Shortcut AppUserModelID: expected " + AppId + ", got " + id);
+            CheckAppModelProperty((IPropertyStore)link, 5, AppId);
         }
         finally { Marshal.ReleaseComObject(link); }
     }
@@ -85,12 +107,7 @@ internal static class TaskbarIdentityProbe
             if (dataDirectory != null) command += " --data-dir \"" + dataDirectory + "\"";
             string[] expected = {command, Path.Combine(root, "desktop", "WorkJournal.ico") + ",0", "工作手记", AppId};
             for (int i = 0; i < expected.Length; i++)
-            {
-                uint id = (uint)(2 + i);
-                string actual = ReadAppModelProperty(store, id);
-                if (expected[i] != actual)
-                    throw new InvalidOperationException("Window property " + id + ": expected " + expected[i] + ", got " + actual);
-            }
+                CheckAppModelProperty(store, (uint)(2 + i), expected[i]);
         }
         finally { Marshal.ReleaseComObject(store); }
     }
