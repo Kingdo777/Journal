@@ -32,7 +32,9 @@
 
 ## Windows x64 启动
 
-Windows 10 22H2 和 Windows 11 x64 用户可从最新 Release 下载 `WorkJournal-Windows-x64-lite.zip`（约 11 MB），完整解压到本机可写文件夹。包内含 Python 和 SQLite。桌面模式使用系统安装的 Microsoft Edge WebView2 Runtime，网站模式使用默认浏览器。[下载轻量版](https://github.com/Kingdo777/Journal/releases/latest/download/WorkJournal-Windows-x64-lite.zip)
+Windows 10 22H2 和 Windows 11 x64 用户可双击 `WorkJournal-Setup-x64.exe` 安装工作手记，然后从开始菜单打开「工作手记」。安装仅面向当前 Windows 用户，内含 Python 和 SQLite。桌面模式使用系统的 Microsoft Edge WebView2 Runtime，网站模式使用默认浏览器。[下载 Windows x64 安装包](https://github.com/Kingdo777/Journal/releases/latest/download/WorkJournal-Setup-x64.exe)
+
+从旧轻量便携版迁移时，先关闭桌面窗口和网站启动终端，安装位置选择原来存放 `WorkJournal.exe` 的文件夹，即可继续使用原有记录、附件和配置。若任务栏上还有旧的固定图标，先取消固定，再从开始菜单将新版「工作手记」固定到任务栏。
 
 | 模式 | 双击入口 | 如何关闭 |
 | --- | --- | --- |
@@ -43,10 +45,10 @@ Windows 10 22H2 和 Windows 11 x64 用户可从最新 Release 下载 `WorkJourna
 
 任务、进展、附件、周报和已生成的报告可离线查看。工作助手以及月报、年报的生成使用你配置的模型服务。
 
-从源码构建轻量版时，在 Windows x64 上使用完整的 64 位 Python 3.9+ 和 .NET Framework 4.8。打包脚本会下载并校验 WebView2 SDK。已有 Microsoft.Web.WebView2 1.0.2903.40 的 NuGet 包时，可追加 `--webview2-sdk 文件路径.nupkg` 离线构建。
+从源码构建安装包需要 Windows x64、完整的 64 位 Python 3.9+、.NET Framework 4.8 和 Inno Setup 6。打包脚本会下载并校验 WebView2 SDK。已有 Microsoft.Web.WebView2 1.0.2903.40 的 NuGet 包时，可追加 `--webview2-sdk 文件路径.nupkg` 离线构建。
 
 ```powershell
-py -3 build_windows.py release/WorkJournal-Windows-x64-lite.zip --system-webview2
+py -3 build_windows.py release/WorkJournal-Setup-x64.exe --system-webview2
 ```
 
 ### Windows 自动更新
@@ -63,7 +65,7 @@ py -3 build_windows.py release/WorkJournal-Windows-x64-lite.zip --system-webview
 
 旧离线版沿用原安装目录内的固定版 WebView2。使用前请阅读并同意随包的许可条款。该引擎默认开启 Microsoft Defender SmartScreen，会按微软说明收集用户信息并发送给微软。[WebView2 固定版许可条款](desktop/WebView2-Runtime-Terms.html) · [微软隐私声明](https://aka.ms/privacy) · [Edge 隐私白皮书](https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper#smartscreen)
 
-每次推送到 `main` 后，GitHub Actions 会在 Windows 上测试并构建发行包。每个通过测试的版本都会在 Release 中发布变更说明、轻量版和 `WorkJournal-app-update.zip`。发布成功后自动保留最近两个正式版和上述一次性补丁版。轻量版和已安装的旧离线版共用应用更新包。客户端核对 GitHub 发布的 SHA-256 后，将桌面程序、服务端和网页资源安装到 `.journal-updates`，复用现有的 Python 和 WebView2。[发布列表](https://github.com/Kingdo777/Journal/releases)
+每次推送到 `main` 后，GitHub Actions 会在 Windows 上测试安装、升级和卸载。每个通过测试的版本都会在 Release 中发布变更说明、Windows 安装程序和供客户端自动下载的 `WorkJournal-app-update.zip`。发布成功后自动保留最近两个正式版和上述一次性补丁版。安装版和已启用更新的便携版共用应用更新包。客户端核对 GitHub 发布的 SHA-256 后，将桌面程序、服务端和网页资源安装到 `.journal-updates`，复用现有的 Python 和 WebView2。[发布列表](https://github.com/Kingdo777/Journal/releases)
 
 ## 办公机器人
 
@@ -104,7 +106,7 @@ Windows 桌面版运行期间，工作手记监听 `0.0.0.0:3002`。从本机打
 
 在 Codex 设置里添加允许采集的本机项目文件夹，手动起草一次即可核对候选事项与原文。采集读取当前用户 Codex 本地已保存会话的最终回复，按项目及工作日期筛选；重复采集保留人工修改、已确认或已忽略结果。启用每日起草后按北京时间检查。确认候选记录时可选择所属任务和实际工作日期。
 
-本机服务运行时自带定时检查。若希望关闭应用后也能自动起草，可在解压后的目录运行以下 PowerShell 命令一次，安装当前 Windows 用户的计划任务。该任务在已登录且电脑开机时每五分钟检查一次应用中的开关、项目和设定时间。停用可以在设置里关闭，移除系统计划可再次执行脚本并传入 `-Remove`。
+本机服务运行时自带定时检查。若希望关闭应用后也能自动起草，可在安装目录运行以下 PowerShell 命令一次，安装当前 Windows 用户的计划任务。该任务在已登录且电脑开机时每五分钟检查一次应用中的开关、项目和设定时间。停用可以在设置里关闭，移除系统计划可再次执行脚本并传入 `-Remove`。
 
 ```powershell
 .\install-schedule.ps1

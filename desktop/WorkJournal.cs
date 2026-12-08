@@ -33,10 +33,11 @@ internal sealed class WorkJournal : Form
     [STAThread]
     private static int Main(string[] args)
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
         try
         {
+            TaskbarIdentity.SetProcessId();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
             string dataDirectory = null;
             if (args.Length == 2 && args[0] == "--data-dir" && !String.IsNullOrWhiteSpace(args[1]))
                 dataDirectory = Path.GetFullPath(args[1]);
@@ -66,6 +67,20 @@ internal sealed class WorkJournal : Form
             MessageBox.Show(error.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    protected override void OnHandleCreated(EventArgs ev)
+    {
+        base.OnHandleCreated(ev);
+        string root = InstallRoot();
+        string command = "\"" + Path.Combine(root, "WorkJournal.exe") + "\"" + DataArgument(dataDirectory);
+        TaskbarIdentity.SetWindow(Handle, command, Path.Combine(root, "desktop", "WorkJournal.ico") + ",0", AppTitle);
+    }
+
+    protected override void DestroyHandle()
+    {
+        if (IsHandleCreated) TaskbarIdentity.SetWindow(Handle, null, null, null);
+        base.DestroyHandle();
     }
 
     private WorkJournal(string dataDirectory)
@@ -429,6 +444,81 @@ internal sealed class WorkJournal : Form
             try { helper.StandardInput.Close(); }
             catch (IOException) { /* The helper may already have exited. */ }
             finally { helper.Dispose(); }
+        }
+    }
+}
+
+// The launcher exits before the versioned GUI opens. Explorer must identify both
+// executables and the installer shortcuts as the same application across updates.
+internal static class TaskbarIdentity
+{
+    private const string AppId = "Kingdo.WorkJournal.Desktop";
+    private static readonly Guid FormatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
+    private static extern void SetCurrentProcessExplicitAppUserModelID(string id);
+
+    internal static void SetProcessId()
+    {
+        SetCurrentProcessExplicitAppUserModelID(AppId);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropertyKey
+    {
+        public Guid format;
+        public uint id;
+    }
+
+    // PROPVARIANT with VT_LPWSTR or VT_EMPTY. The native union occupies two pointers.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StringVariant
+    {
+        public ushort type, reserved1, reserved2, reserved3;
+        [MarshalAs(UnmanagedType.LPWStr)] public string value;
+        private IntPtr padding;
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore
+    {
+        void GetCount(out uint count);
+        void GetAt(uint index, out PropertyKey key);
+        void GetValue(ref PropertyKey key, IntPtr variant);
+        void SetValue(ref PropertyKey key, [In] ref StringVariant value);
+    }
+
+    [DllImport("shell32.dll", PreserveSig = false)]
+    private static extern void SHGetPropertyStoreForWindow(IntPtr window, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+
+    private static void Set(IPropertyStore store, uint id, string text)
+    {
+        var key = new PropertyKey { format = FormatId, id = id };
+        var value = new StringVariant { type = (ushort)(text == null ? 0 : 31), value = text };
+        store.SetValue(ref key, ref value);
+    }
+
+    internal static void SetWindow(IntPtr window, string command, string icon, string displayName)
+    {
+        Guid iid = typeof(IPropertyStore).GUID;
+        IPropertyStore store = null;
+        try
+        {
+            SHGetPropertyStoreForWindow(window, ref iid, out store);
+            Set(store, 2, command);
+            Set(store, 3, icon);
+            Set(store, 4, displayName);
+            // Assigning the ID tells Explorer to refresh its relaunch information.
+            Set(store, 5, command == null ? null : AppId);
+        }
+        catch (COMException error)
+        {
+            Trace.TraceWarning("Could not update taskbar window properties: {0}", error.Message);
+        }
+        finally
+        {
+            if (store != null) Marshal.ReleaseComObject(store);
         }
     }
 }

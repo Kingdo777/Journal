@@ -31,18 +31,28 @@ jobs:
           python-version: "3.12"
       - name: Run Windows tests
         run: python -B -m unittest discover -s tests -v
-      - name: Build and verify the lightweight package and app update
+      - name: Install the pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "innosetup-6.7.4.exe"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Inno Setup checksum mismatch.'
+          }
+          $folder = Join-Path $env:RUNNER_TEMP 'journal-iscc'
+          $p = Start-Process $setup -ArgumentList "/PORTABLE=1 /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$folder`"" -PassThru -Wait
+          if ($p.ExitCode -ne 0 -or !(Test-Path "$folder/ISCC.exe")) { throw 'Could not install Inno Setup.' }
+      - name: Build the installer and verify the app update
         shell: bash
         run: |
           python -B - <<'PY'
           import json
           import os
           from pathlib import Path
-          import subprocess
           from tempfile import TemporaryDirectory
           from urllib.request import urlretrieve
           from zipfile import ZipFile
-          from build_windows import WEBVIEW_URL, build
+          from build_windows import WEBVIEW_URL, build, build_installer
           from journal_update import unpack_app
 
           release = Path("release").resolve()
@@ -53,24 +63,24 @@ jobs:
           build(payload, Path(sdk), None, update_payload=True)
           with TemporaryDirectory() as temp:
               unpack_app(payload, Path(temp))
-          package = release / "WorkJournal-Windows-x64-lite.zip"
+          package = scratch / "WorkJournal-Windows-x64-lite.zip"
           build(package, Path(sdk), None, build_number=number)
           with ZipFile(package) as archive:
               assert not archive.testzip()
               assert json.loads(archive.read("journal-install.json")) == {"edition": "lite", "build": number}
               assert {"WorkJournal.exe", "start-journal.cmd", "runtime/python.exe"} <= set(archive.namelist())
               assert not any(name.startswith("runtime/webview2/") for name in archive.namelist())
-              with TemporaryDirectory() as temp:
-                  archive.extractall(temp)
-                  subprocess.run([str(Path(temp) / "runtime/python.exe"), "-B", "-m", "unittest",
-                                  "discover", "-s", "tests", "-q"], cwd=temp, check=True)
+          build_installer(package, release / "WorkJournal-Setup-x64.exe", compiler=scratch / "journal-iscc" / "ISCC.exe")
           PY
+      - name: Verify install, upgrade and uninstall on Windows
+        shell: pwsh
+        run: ./tests/windows_installer_smoke.ps1 -Installer ./release/WorkJournal-Setup-x64.exe -UpdateArchive ./release/WorkJournal-app-update.zip -BuildNumber $env:GITHUB_RUN_ID
       - id: bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release-${{ github.run_attempt }}
           path: |
-            release/WorkJournal-Windows-x64-lite.zip
+            release/WorkJournal-Setup-x64.exe
             release/WorkJournal-app-update.zip
           if-no-files-found: error
           compression-level: 0
@@ -116,7 +126,7 @@ jobs:
           latest=true
           if (( ${newest:-0} > GITHUB_RUN_ID )); then latest=false; fi
 
-          asset_names=(WorkJournal-Windows-x64-lite.zip WorkJournal-app-update.zip)
+          asset_names=(WorkJournal-Setup-x64.exe WorkJournal-app-update.zip)
           if [[ -z "$existing" ]]; then
             web="https://github.com/$GH_REPO"
             {
@@ -133,7 +143,7 @@ jobs:
               echo
               echo "## Windows 下载"
               echo
-              echo "- [轻量版]($web/releases/download/$tag/${asset_names[0]}) 使用系统已安装的 WebView2。"
+              echo "- 下载 [Windows x64 安装包]($web/releases/download/$tag/${asset_names[0]})，双击安装后从开始菜单打开「工作手记」。"
               echo "- 已启用自动更新的用户可在工作手记「设置」中检查更新，程序会自动下载应用更新包。"
               echo
               echo "构建 $GITHUB_RUN_ID · [源代码 ${GITHUB_SHA:0:7}]($web/commit/$GITHUB_SHA)"
@@ -155,8 +165,10 @@ jobs:
               # A rerun may rebuild different bytes, or an interrupted upload may leave a starter in this draft.
               gh api --method DELETE "$repo/releases/assets/$(jq -r .id <<< "$old")"
             fi
+            mime=application/zip
+            if [[ "$asset" == *.exe ]]; then mime=application/octet-stream; fi
             stored=$(curl --silent --show-error --fail-with-body -H "Authorization: Bearer $GH_TOKEN" \
-              -H 'Content-Type: application/zip' --data-binary "@$asset" \
+              -H "Content-Type: $mime" --data-binary "@$asset" \
               "https://uploads.github.com/$repo/releases/$release_id/assets?name=$asset" | jq -er .digest)
             [[ "$stored" == "$digest" ]] || { echo "Checksum mismatch for $asset" >&2; exit 1; }
           done

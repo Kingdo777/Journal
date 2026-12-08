@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -164,6 +165,31 @@ def build(target, sdk, cabinet, update_payload=False, build_number=0):
             archive.unlink(missing_ok=True)
 
 
+def build_installer(package, target, compiler=None):
+    if compiler is None:
+        candidates = [shutil.which("ISCC.exe")]
+        for env, folder in (("ProgramFiles(x86)", "Inno Setup 6"), ("LOCALAPPDATA", "Programs/Inno Setup 6")):
+            if env in os.environ:
+                candidates.append(Path(os.environ[env]) / folder / "ISCC.exe")
+        compiler = next((path for path in candidates if path and Path(path).is_file()), None)
+    if not compiler or not Path(compiler).is_file():
+        raise SystemExit("Install Inno Setup 6.7 or specify --iscc with the path to ISCC.exe.")
+
+    script = Path(__file__).resolve().parent / "desktop/installer.iss"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory(dir=target.parent) as output:
+        payload = Path(staging)
+        with ZipFile(package) as archive:
+            info = json.loads(archive.read("journal-install.json"))
+            number = info["build"]
+            if info.get("edition") != "lite" or type(number) is not int or number < 0:
+                raise SystemExit("The installer requires a lite package with a nonnegative build number.")
+            archive.extractall(payload)
+        subprocess.run([str(compiler), "/Qp", f"/DPayload={payload}", f"/DBuildNumber={number}",
+                        f"/O{Path(output).resolve()}", f"/F{target.stem}", str(script)], check=True)
+        (Path(output) / target.name).replace(target)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
@@ -171,6 +197,7 @@ if __name__ == "__main__":
                         help=f"build offline using Microsoft.Web.WebView2 {WEBVIEW_VERSION}")
     parser.add_argument("--build-number", type=int, default=0, metavar="N",
                         help="installed release build ID (GitHub Actions run ID), default 0")
+    parser.add_argument("--iscc", type=Path, metavar="EXE", help="Inno Setup compiler for .exe output")
     runtime = parser.add_mutually_exclusive_group(required=True)
     runtime.add_argument("--webview2-runtime", type=Path, metavar="CAB",
                          help=f"bundle the Microsoft WebView2 Fixed Version {FIXED_VERSION} x64 cabinet")
@@ -181,4 +208,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.build_number < 0:
         parser.error("--build-number must be nonnegative")
-    build(args.output.resolve(), args.webview2_sdk, args.webview2_runtime, args.update_payload, args.build_number)
+    target = args.output.resolve()
+    if target.suffix.lower() == ".exe":
+        if not args.system_webview2:
+            parser.error("building the Windows installer requires --system-webview2")
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "package.zip"
+            build(package, args.webview2_sdk, None, build_number=args.build_number)
+            build_installer(package, target, compiler=args.iscc)
+    else:
+        build(target, args.webview2_sdk, args.webview2_runtime, args.update_payload, args.build_number)
