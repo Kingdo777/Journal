@@ -58,16 +58,13 @@ if ((Split-Path $uninstaller) -ne $app -or !(Test-Path -LiteralPath $uninstaller
     throw 'Invalid registered uninstaller.'
 }
 if (!(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Missing Start menu shortcut.' }
-$target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
-if ($target -ne (Join-Path $app 'WorkJournal.exe')) { throw "Unexpected shortcut target: $target" }
-$shell = New-Object -ComObject Shell.Application
-$link = $shell.NameSpace($programs).ParseName((Split-Path $shortcut -Leaf))
-if ($link.ExtendedProperty('System.AppUserModel.ID') -cne $appId) { throw 'Shortcut AppUserModelID mismatch.' }
-
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $probe = Join-Path $sandbox 'TaskbarIdentityProbe.exe'
 & $compiler /nologo /codepage:65001 /platform:x64 /reference:System.Windows.Forms.dll "/out:$probe" (Join-Path $PSScriptRoot 'TaskbarIdentityProbe.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the window identity probe.' }
+$target = Join-Path $app 'WorkJournal.exe'
+& $probe --shortcut $shortcut $target
+if ($LASTEXITCODE -ne 0) { throw 'Installed shortcut verification failed.' }
 $updateDir = Join-Path $sandbox 'update'
 Expand-Archive -LiteralPath $UpdateArchive -DestinationPath $updateDir
 foreach ($gui in $target, (Join-Path $updateDir 'WorkJournal-lite.exe'), (Join-Path $updateDir 'WorkJournal-offline.exe')) {
