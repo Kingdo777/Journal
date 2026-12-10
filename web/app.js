@@ -302,8 +302,8 @@ function weekOverview(ctx,overview,allowAddTask=false){
   const weekDates=Array.from({length:7},(_,offset)=>shift(monday,offset)).filter(inRange);
   const todayIndex=weekDates.indexOf(ctx.today);
   if(todayIndex>0){
-    weekDates.splice(todayIndex,1);
-    weekDates.unshift(ctx.today);
+    const daysThroughToday=weekDates.splice(0,todayIndex+1);
+    weekDates.unshift(...daysThroughToday.reverse());
   }
   const days=weekDates.map(day=>weekDayCard(ctx,overview,day)).join('');
   const addTask=allowAddTask?'<button type="button" class="btn primary" id="home-add-task" aria-haspopup="dialog">添加任务</button>':'';
