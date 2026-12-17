@@ -14,10 +14,12 @@ const paths = {
   download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   moon:'<path d="M20 14a8.5 8.5 0 0 1-10-11A9 9 0 1 0 20 14Z"/>',
   coffee:'<path d="M4 10h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM16 11h2a3 3 0 0 1 0 6h-2M7 3v3m4-4v4M3 22h15"/>',
-  back:'<path d="m14 6-6 6 6 6"/>',next:'<path d="m10 6 6 6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>'
+  back:'<path d="m14 6-6 6 6 6"/>',next:'<path d="m10 6 6 6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',
+  check:'<path d="m5 12 4 4L19 6"/>',pause:'<path d="M9 6v12m6-12v12"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>'
 };
 const labels={assistant:'工作助手',home:'本周总览',tasks:'任务库',plan:'周计划',reports:'工作报告',week:'周报',month:'月报',year:'年报',settings:'设置'};
 const statusLabel={active:'进行中',paused:'挂起',dropped:'放弃',done:'完成'};
+const statusIcons={done:'check',paused:'pause',dropped:'close'};
 const periods=['week','month','year'];
 const view=document.querySelector('#view');
 const icon=id=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">'+(paths[id]||'')+'</svg>';
@@ -190,24 +192,25 @@ function overviewWeek(ctx){
   const historical=ctx.page==='week' && end<ctx.today;
   const tasks=historical?tasksAtWeekEnd(ctx.state.tasks,ctx.state.events,end):ctx.state.tasks;
   const tree=weeklyTaskTree(tasks,weekly);
-  const planNumbers=new Map();
+  const numberedPlans=new Map();
   function numberPlans(branches){
-    for(const {plan,children} of branches){
-      if(plan)planNumbers.set(plan.id,planNumbers.size+1);
+    for(const {task,plan,children} of branches){
+      if(plan)numberedPlans.set(plan.id,{task,plan,number:numberedPlans.size+1});
       numberPlans(children);
     }
   }
   numberPlans(tree);
   const work=entries.filter(e=>e.day>=start&&e.day<=end).sort((a,b)=>
     b.day.localeCompare(a.day)||b.created_at.localeCompare(a.created_at));
-  return {monday,start,end,weekly,tree,planNumbers,countdownDay:historical?null:ctx.today,
+  return {monday,start,end,weekly,tree,numberedPlans,countdownDay:historical?null:ctx.today,
     byPlan:groupEntries(work,'plan_id'),byDay:groupEntries(work,'day'),
     marks:new Map((ctx.state.day_marks||[]).map(m=>[m.day,m.kind]))};
 }
-function planHeading(plan,numbers){
-  const number=numbers.get(plan?.id);
+function planHeading(plan,numberedPlans,dropped=false){
+  const number=numberedPlans.get(plan?.id)?.number;
   const label=number?'<span class="week-task-label">Task-'+number+'：</span>':'';
-  return label+esc(plan?.title||'未关联任务');
+  const title=esc(plan?.title||'未关联任务');
+  return label+(dropped?'<s>'+title+'</s>':title);
 }
 function keyTag(entry){
   return entry.is_key?' <span class="entry-key-tag">关键进展</span>':'';
@@ -219,23 +222,11 @@ function attachmentLinks(ctx,entry){
       '" title="下载附件">'+icon('download')+'<span>'+name+'</span></a>';
   }).join('');
 }
-function dayProgressTree(ctx,overview,day,items){
+function dayProgressGroups(ctx,overview,day,items){
   if(!items.length)return '';
   const byPlan=groupEntries(items,'plan_id');
-  function dayBranches(branches){
-    const visible=[];
-    for(const branch of branches){
-      const children=dayBranches(branch.children);
-      const progress=byPlan.get(branch.plan?.id);
-      if(progress || children.length)visible.push({...branch,children,progress});
-      if(progress)byPlan.delete(branch.plan.id);
-    }
-    return visible;
-  }
-  function row({task,plan,progress}){
-    const title=plan?planHeading(plan,overview.planNumbers):esc(task?.title||'未关联任务');
-    const heading=plan?'<a href="'+hrefTask(task.id,day)+'">'+title+'</a>':title;
-    if(!progress)return '<h4 class="day-task-parent">'+heading+'</h4>';
+  function renderGroup({task,plan,progress}){
+    const heading=plan?'<a href="'+hrefTask(task.id,day)+'">'+planHeading(plan,overview.numberedPlans)+'</a>':'未关联任务';
     const entries=progress.map(entry=>{
       const title=linkifyText(entry.title);
       if(!task)return title+keyTag(entry)+attachmentLinks(ctx,entry);
@@ -244,12 +235,18 @@ function dayProgressTree(ctx,overview,day,items){
         title+' <a class="entry-permalink" href="'+url+'" aria-label="查看这条进展" title="查看这条进展">'+icon('next')+'</a>';
       return heading+keyTag(entry)+attachmentLinks(ctx,entry);
     });
-    const list=entries.length===1?'<p class="day-entry-single">'+entries[0]+'</p>':
-      '<ul>'+entries.map(entry=>'<li>'+entry+'</li>').join('')+'</ul>';
+    const list='<ul>'+entries.map(entry=>'<li>'+entry+'</li>').join('')+'</ul>';
     return '<div class="entry-summary"><h4>'+heading+'</h4>'+list+'</div>';
   }
-  const tree=renderTaskTree(dayBranches(overview.tree),row);
-  return tree+Array.from(byPlan.values(),progress=>row({progress})).join('');
+  const groups=[];
+  for(const {task,plan} of overview.numberedPlans.values()){
+    const progress=byPlan.get(plan.id);
+    if(!progress)continue;
+    groups.push(renderGroup({task,plan,progress}));
+    byPlan.delete(plan.id);
+  }
+  for(const progress of byPlan.values())groups.push(renderGroup({progress}));
+  return groups.join('');
 }
 function weekDayCard(ctx,overview,day){
   const items=overview.byDay.get(day)||[];
@@ -264,7 +261,7 @@ function weekDayCard(ctx,overview,day){
   if(resting)classes.push('is-rest');
   if(overtime)classes.push('is-overtime');
 
-  const groups=dayProgressTree(ctx,overview,day,items);
+  const groups=dayProgressGroups(ctx,overview,day,items);
   const holiday=calendar.kind==='holiday';
   const makeup=calendar.kind==='workday';
   const schedule=holiday||makeup?'<span class="week-schedule '+calendar.kind+'"><b>'+
@@ -282,7 +279,7 @@ function weekDayCard(ctx,overview,day){
     '<div class="week-day-content">'+attendance+groups+emptyText+'</div></article>';
 }
 function weekOverview(ctx,overview,allowAddTask=false){
-  const {monday,weekly,byPlan,planNumbers}=overview;
+  const {monday,weekly,byPlan,numberedPlans}=overview;
   const list=renderTaskTree(overview.tree,({task,plan:p,children})=>{
     if(!p)return '<div class="goal-parent"><strong>'+icon('folder')+esc(task.title)+'</strong>'+taskTimes(task)+'</div>';
     const rows=(byPlan.get(p.id)||[]).map(entry=>{
@@ -293,10 +290,12 @@ function weekOverview(ctx,overview,allowAddTask=false){
         (detail&&detail!==entry.title.trim()?'<p>'+linkifyText(detail)+'</p>':'')+
         (files?'<div class="goal-entry-files">'+files+'</div>':'')+'</div></li>';
     }).join('');
-    const title='<a href="'+hrefTask(p.task_id,ctx.day)+'" title="查看任务时间线">'+planHeading(p,planNumbers)+'</a>';
-    return '<details class="goal-card"><summary class="goal-summary"><strong>'+(children.length?icon('folder'):'')+title+'</strong>'+taskTimes(task)+
-      planDeadline(p,overview.countdownDay)+'<span class="status-tag '+esc(task.status)+'">'+
-      esc(statusLabel[task.status])+'</span>'+icon('down')+'</summary><div class="goal-body">'+
+    const status=esc(task.status), statusIcon=statusIcons[task.status];
+    const title='<a href="'+hrefTask(p.task_id,ctx.day)+'" title="查看任务时间线">'+planHeading(p,numberedPlans,task.status==='dropped')+'</a>';
+    return '<details class="goal-card" data-status="'+status+'"><summary class="goal-summary"><strong>'+
+      (children.length?icon('folder'):'')+title+'</strong>'+taskTimes(task)+
+      planDeadline(p,overview.countdownDay)+'<span class="status-tag '+status+'">'+
+      (statusIcon?icon(statusIcon):'')+esc(statusLabel[task.status])+'</span>'+icon('down')+'</summary><div class="goal-body">'+
       (rows?'<ul>'+rows+'</ul>':'本周暂无已确认进展。')+'</div></details>';
   });
   const weekDates=Array.from({length:7},(_,offset)=>shift(monday,offset)).filter(inRange);
